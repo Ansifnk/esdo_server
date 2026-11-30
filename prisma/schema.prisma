@@ -247,6 +247,9 @@ model Service {
   isActive         Boolean       @default(true)
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
+
+  @@index([isActive, serviceGender, orderNo])
+  @@index([saloonId, isActive, serviceGender])
 }
 
 model Package {

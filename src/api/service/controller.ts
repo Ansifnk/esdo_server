@@ -224,25 +224,53 @@ export const getServices = async (req: Request, res: Response): Promise<void> =>
     }
 
     const pagination = getPagination(req);
-    const [services, total] = await Promise.all([
-      prisma.service.findMany({
-        where,
-        include: {
-          saloon: true,
-          categories: true,
-          subCategories: true,
-          stylists: {
-            orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
-          },
-          relatedServices: {
-            where: isAdmin ? {} : { isActive: true },
-          },
-          _count: { select: { reviews: true } },
+    const isSummary = req.query.summary === 'true';
+
+    const queryOptions: any = {
+      where,
+      skip: pagination.offset,
+      take: pagination.limit,
+      orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
+    };
+
+    if (isSummary) {
+      queryOptions.select = {
+        id: true,
+        orderNo: true,
+        name: true,
+        shortDescription: true,
+        duration: true,
+        primaryImage: true,
+        price: true,
+        discountPrice: true,
+        serviceGender: true,
+        avgRating: true,
+        ratingCount: true,
+        isActive: true,
+        categories: {
+          select: { id: true, name: true },
         },
-        skip: pagination.offset,
-        take: pagination.limit,
-        orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
-      }),
+        subCategories: {
+          select: { id: true, name: true, categoryId: true },
+        },
+      };
+    } else {
+      queryOptions.include = {
+        saloon: true,
+        categories: true,
+        subCategories: true,
+        stylists: {
+          orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
+        },
+        relatedServices: {
+          where: isAdmin ? {} : { isActive: true },
+        },
+        _count: { select: { reviews: true } },
+      };
+    }
+
+    const [services, total] = await Promise.all([
+      prisma.service.findMany(queryOptions),
       prisma.service.count({ where }),
     ]);
 
