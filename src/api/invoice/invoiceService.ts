@@ -17,8 +17,8 @@ export function getFinancialYear(date: Date = new Date()): string {
  * Determine the next invoice number based on booking source and financial year.
  * Format:
  *  - Online (Website):  esdo_2026-27_1700, esdo_2026-27_1701...
- *  - Offline (Admin):   ESDO_2026-27_1700, ESDO_2026-27_1701...
- * Starts with 1700 for each channel and continuously increments across financial years.
+ *  - Offline (Admin):   ESDO_2026-27_1000, ESDO_2026-27_1001...
+ * Starts with 1700 for Online and 1000 for Offline, continuously incrementing across financial years.
  */
 export async function getNextInvoiceNumber(
   source: 'ADMIN' | 'WEBSITE' | string,
@@ -40,7 +40,7 @@ export async function getNextInvoiceNumber(
     select: { invoiceNumber: true },
   });
 
-  let maxSeq = 1699; // Starts with 1700 (1699 + 1)
+  let maxSeq = isAdmin ? 999 : 1699; // Offline starts at 1000 (999 + 1); Online starts at 1700 (1699 + 1)
   const seqRegex = new RegExp(`^${prefix}_\\d{4}-\\d{2}_(\\d+)$`);
 
   for (const inv of existingInvoices) {
