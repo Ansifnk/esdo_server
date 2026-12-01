@@ -516,26 +516,35 @@ model Review {
 }
 
 model Invoice {
-  id            String   @id @default(uuid())
-  invoiceNumber String   @unique
-  bookingId     String   @unique
-  booking       Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  customerId    String
-  customer      Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  saloonId      String?
-  saloon        Saloon?  @relation(fields: [saloonId], references: [id], onDelete: SetNull)
-  subtotal      Float
-  discount      Float    @default(0)
-  couponDiscount Float   @default(0)
-  rewardDiscount Float   @default(0)
-  totalAmount   Float
-  items         Json     @default("[]")
-  issuedAt      DateTime @default(now())
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id             String   @id @default(uuid())
+  invoiceNumber  String   @unique
+  channelPrefix  String?
+  seqNumber      Int?
+  bookingId      String   @unique
+  booking        Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  customerId     String
+  customer       Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  saloonId       String?
+  saloon         Saloon?  @relation(fields: [saloonId], references: [id], onDelete: SetNull)
+  subtotal       Float
+  discount       Float    @default(0)
+  couponDiscount Float    @default(0)
+  rewardDiscount Float    @default(0)
+  totalAmount    Float
+  items          Json     @default("[]")
+  issuedAt       DateTime @default(now())
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
+  @@unique([channelPrefix, seqNumber])
   @@index([customerId])
   @@index([saloonId])
+}
+
+model InvoiceSequence {
+  prefix    String   @id
+  nextSeq   Int
+  updatedAt DateTime @updatedAt
 }
 
 model Membership {

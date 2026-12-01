@@ -13,48 +13,96 @@ export function getFinancialYear(date: Date = new Date()): string {
   return `${startYear}-${endYearShort}`;
 }
 
+export interface AllocatedInvoiceNumber {
+  invoiceNumber: string;
+  channelPrefix: string;
+  seqNumber: number;
+}
+
 /**
- * Determine the next invoice number based on booking source and financial year.
+ * Atomically allocate the next invoice number for a channel using InvoiceSequence.
  * Format:
  *  - Online (Website):  esdo_2026-27_1700, esdo_2026-27_1701...
  *  - Offline (Admin):   ESDO_2026-27_1000, ESDO_2026-27_1001...
- * Starts with 1700 for Online and 1000 for Offline, continuously incrementing across financial years.
+ * Uses row-level locking on InvoiceSequence (O(1) fast path) and skips any
+ * pre-existing sequence numbers (e.g., 1700–1715) via an indexed gap lookup.
+ * Must be called inside a transaction (`tx`) that also inserts the Invoice row.
+ */
+export async function allocateNextInvoiceNumber(
+  source: 'ADMIN' | 'WEBSITE' | string,
+  date: Date = new Date(),
+  tx: any = prisma
+): Promise<AllocatedInvoiceNumber> {
+  const isAdmin = typeof source === 'string' && source.trim().toUpperCase() === 'ADMIN';
+  const prefix = isAdmin ? 'ESDO' : 'esdo';
+  const defaultStart = isAdmin ? 1000 : 1700;
+  const fy = getFinancialYear(date);
+
+  await tx.$executeRaw`
+    INSERT INTO "InvoiceSequence" ("prefix", "nextSeq", "updatedAt")
+    VALUES (${prefix}, ${defaultStart}, CURRENT_TIMESTAMP)
+    ON CONFLICT ("prefix") DO NOTHING
+  `;
+
+  const seqRows = await tx.$queryRaw<Array<{ nextSeq: number }>>`
+    SELECT "nextSeq"
+    FROM "InvoiceSequence"
+    WHERE "prefix" = ${prefix}
+    FOR UPDATE
+  `;
+
+  let candidate = Math.max(Number(seqRows[0]?.nextSeq ?? defaultStart), defaultStart);
+
+  // Fast path: O(log N) unique index check; only run gap-finder when colliding with pre-existing numbers
+  const existingAtCandidate = await tx.invoice.findFirst({
+    where: { channelPrefix: prefix, seqNumber: candidate },
+    select: { id: true },
+  });
+
+  if (existingAtCandidate) {
+    const gapRows = await tx.$queryRaw<Array<{ nextFree: number }>>`
+      SELECT i."seqNumber" + 1 AS "nextFree"
+      FROM "Invoice" i
+      WHERE i."channelPrefix" = ${prefix}
+        AND i."seqNumber" >= ${candidate}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "Invoice" i2
+          WHERE i2."channelPrefix" = ${prefix}
+            AND i2."seqNumber" = i."seqNumber" + 1
+        )
+      ORDER BY i."seqNumber" ASC
+      LIMIT 1
+    `;
+
+    if (gapRows.length > 0 && Number.isInteger(Number(gapRows[0].nextFree))) {
+      candidate = Number(gapRows[0].nextFree);
+    }
+  }
+
+  await tx.$executeRaw`
+    UPDATE "InvoiceSequence"
+    SET "nextSeq" = ${candidate + 1}, "updatedAt" = CURRENT_TIMESTAMP
+    WHERE "prefix" = ${prefix}
+  `;
+
+  return {
+    invoiceNumber: `${prefix}_${fy}_${candidate}`,
+    channelPrefix: prefix,
+    seqNumber: candidate,
+  };
+}
+
+/**
+ * Determine the next invoice number based on booking source and financial year.
  */
 export async function getNextInvoiceNumber(
   source: 'ADMIN' | 'WEBSITE' | string,
   date: Date = new Date(),
   tx: any = prisma
 ): Promise<string> {
-  const isAdmin = typeof source === 'string' && source.trim().toUpperCase() === 'ADMIN';
-  const prefix = isAdmin ? 'ESDO' : 'esdo';
-  const fy = getFinancialYear(date);
-  const searchPrefix = `${prefix}_`;
-
-  // Find all existing invoices for this specific channel prefix across all years
-  const existingInvoices = await tx.invoice.findMany({
-    where: {
-      invoiceNumber: {
-        startsWith: searchPrefix,
-      },
-    },
-    select: { invoiceNumber: true },
-  });
-
-  let maxSeq = isAdmin ? 999 : 1699; // Offline starts at 1000 (999 + 1); Online starts at 1700 (1699 + 1)
-  const seqRegex = new RegExp(`^${prefix}_\\d{4}-\\d{2}_(\\d+)$`);
-
-  for (const inv of existingInvoices) {
-    const match = inv.invoiceNumber.match(seqRegex);
-    if (match) {
-      const seq = parseInt(match[1], 10);
-      if (!isNaN(seq) && seq > maxSeq) {
-        maxSeq = seq;
-      }
-    }
-  }
-
-  const nextSeq = maxSeq + 1;
-  return `${prefix}_${fy}_${nextSeq}`;
+  const { invoiceNumber } = await allocateNextInvoiceNumber(source, date, tx);
+  return invoiceNumber;
 }
 
 /**
@@ -161,23 +209,34 @@ export async function generateOrGetInvoiceForBooking(bookingId: string) {
     };
   });
 
-  // Create invoice record with retry logic for unique constraint race condition
-  let attempts = 0;
-  let newInvoice: any;
+  const invoiceInclude = {
+    customer: {
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+      },
+    },
+    saloon: true,
+    booking: true,
+  };
 
-  while (attempts < 5) {
-    attempts++;
-    const invoiceNumber = await getNextInvoiceNumber(
-      booking.source || 'WEBSITE',
-      booking.createdAt || new Date()
-    );
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const allocated = await allocateNextInvoiceNumber(
+        booking.source || 'WEBSITE',
+        booking.createdAt || new Date(),
+        tx
+      );
 
-    try {
-      newInvoice = await prisma.invoice.create({
+      return tx.invoice.create({
         data: {
-          invoiceNumber,
+          invoiceNumber: allocated.invoiceNumber,
+          channelPrefix: allocated.channelPrefix,
+          seqNumber: allocated.seqNumber,
           bookingId: booking.id,
-          customerId: booking.customerId,
+          customerId: booking.customerId!,
           saloonId: booking.saloonId || null,
           subtotal: booking.subtotal,
           discount: booking.discount,
@@ -186,51 +245,22 @@ export async function generateOrGetInvoiceForBooking(bookingId: string) {
           totalAmount: booking.totalAmount,
           items: itemSnapshots,
         },
-        include: {
-          customer: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              phone: true,
-            },
-          },
-          saloon: true,
-          booking: true,
-        },
+        include: invoiceInclude,
       });
-      break;
-    } catch (err: any) {
-      if (err.code === 'P2002') {
-        const target = err.meta?.target;
-        const targetStr = Array.isArray(target) ? target.join(',') : String(target || '');
+    });
+  } catch (err: any) {
+    if (err.code === 'P2002') {
+      const target = err.meta?.target;
+      const targetStr = Array.isArray(target) ? target.join(',') : String(target || '');
 
-        if (targetStr.includes('bookingId')) {
-          const alreadyCreated = await prisma.invoice.findUnique({
-            where: { bookingId },
-            include: {
-              customer: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  phone: true,
-                },
-              },
-              saloon: true,
-              booking: true,
-            },
-          });
-          if (alreadyCreated) return alreadyCreated;
-        }
-
-        if (targetStr.includes('invoiceNumber') && attempts < 5) {
-          continue;
-        }
+      if (targetStr.includes('bookingId')) {
+        const alreadyCreated = await prisma.invoice.findUnique({
+          where: { bookingId },
+          include: invoiceInclude,
+        });
+        if (alreadyCreated) return alreadyCreated;
       }
-      throw err;
     }
+    throw err;
   }
-
-  return newInvoice;
 }
