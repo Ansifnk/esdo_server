@@ -260,6 +260,7 @@ export const getServices = async (req: Request, res: Response): Promise<void> =>
         categories: true,
         subCategories: true,
         stylists: {
+          where: isAdmin ? {} : { isActive: true },
           orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
         },
         relatedServices: {
@@ -315,6 +316,7 @@ export const getServiceById = async (req: Request, res: Response): Promise<void>
         categories: true,
         subCategories: true,
         stylists: {
+          where: isAdmin ? {} : { isActive: true },
           orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
         },
         relatedServices: {

@@ -191,6 +191,16 @@ export const getStaffs = async (req: Request, res: Response): Promise<void> => {
     const typeQuery = req.query.type as StaffType;
     const serviceGenderQuery = req.query.serviceGender as ServiceGender;
     const serviceIdQuery = req.query.serviceId as string;
+    const isActiveQuery = req.query.isActive as string;
+
+    const roles = (req.user?.roles || []).map((r: any) => r.role);
+    const isAdmin = roles.includes(Role.ADMIN) || roles.includes(Role.SUPER_ADMIN);
+
+    if (!isAdmin) {
+      where.isActive = true;
+    } else if (isActiveQuery !== undefined) {
+      where.isActive = isActiveQuery === 'true';
+    }
 
     if (serviceIdQuery) {
       where.services = { some: { id: serviceIdQuery } };
@@ -278,16 +288,17 @@ export const getStaffById = async (req: Request, res: Response): Promise<void> =
       },
     });
 
-    if (!staff) {
-      res.json(new AppResponse('Staff member not found', {}, 404));
+    const roles = (user?.roles || []).map((r: any) => r.role);
+    const isSuperAdmin = roles.includes(Role.SUPER_ADMIN);
+    const isAdmin = roles.includes(Role.ADMIN) || isSuperAdmin;
+
+    if (!staff || (!staff.isActive && !isAdmin)) {
+      res.json(new AppResponse('Staff member not found or is currently unavailable', {}, 404));
       return;
     }
 
     if (user) {
-      const isSuperAdmin = user.roles.some((r: any) => r.role === Role.SUPER_ADMIN);
-      const isAdmin = user.roles.some((r: any) => r.role === Role.ADMIN);
-
-      if (!isSuperAdmin && isAdmin && staff.saloonId !== (user as any).saloonId) {
+      if (!isSuperAdmin && roles.includes(Role.ADMIN) && staff.saloonId !== (user as any).saloonId) {
         res.json(new AppResponse('Forbidden: Access denied to this staff member', {}, 403));
         return;
       }
@@ -818,6 +829,12 @@ export async function isStaffSlotAvailable(
   if (!staff) {
     return { available: false, reason: 'Staff member not found.' };
   }
+  if (!staff.isActive) {
+    return {
+      available: false,
+      reason: `Stylist ${staff.name} is currently unavailable. Please choose another stylist.`,
+    };
+  }
 
   // 1. Check working schedule configured by admin
   if (targetDateKey && staff.slots) {
@@ -913,8 +930,11 @@ export const getStaffBookedSlots = async (req: Request, res: Response): Promise<
       },
     });
 
-    if (!staff) {
-      res.json(new AppResponse('Staff member not found', {}, 404));
+    const roles = (req.user?.roles || []).map((r: any) => r.role);
+    const isAdmin = roles.includes(Role.ADMIN) || roles.includes(Role.SUPER_ADMIN);
+
+    if (!staff || (!staff.isActive && !isAdmin)) {
+      res.json(new AppResponse('Staff member not found or is currently unavailable', {}, 404));
       return;
     }
 

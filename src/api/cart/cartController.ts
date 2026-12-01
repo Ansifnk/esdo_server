@@ -370,6 +370,16 @@ export const addToCart = async (req: Request, res: Response): Promise<void> => {
       }
     }
 
+    if (staffId) {
+      const staff = await prisma.staff.findUnique({ where: { id: staffId } });
+      if (!staff) {
+        throw new AppError('Stylist not found', 404);
+      }
+      if (!staff.isActive) {
+        throw new AppError('This stylist is currently unavailable', 400);
+      }
+    }
+
     if (staffId && date && timeSlot) {
       const slotCheck = await isStaffSlotAvailable(staffId, date, timeSlot, itemDuration);
       if (!slotCheck.available) {
