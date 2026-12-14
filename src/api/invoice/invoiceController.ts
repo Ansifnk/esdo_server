@@ -2,7 +2,10 @@ import { Request, Response } from 'express';
 import { prisma } from '../../lib/prisma';
 import AppResponse from '../../models/AppResponse';
 import AppError from '../../models/AppError';
-import { generateOrGetInvoiceForBooking } from './invoiceService';
+import {
+  generateOrGetInvoiceForBooking,
+  generateOrGetInvoiceForMembership,
+} from './invoiceService';
 
 /**
  * GET /api/invoices/booking/:bookingId
@@ -26,6 +29,27 @@ export const getInvoiceByBookingId = async (req: Request, res: Response): Promis
 };
 
 /**
+ * GET /api/invoices/membership/:membershipId
+ * Get or generate invoice for a paid membership
+ */
+export const getInvoiceByMembershipId = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const membershipIdStr = String(req.params.membershipId);
+
+    if (!membershipIdStr) {
+      throw new AppError('Membership ID is required', 400);
+    }
+
+    const invoice = await generateOrGetInvoiceForMembership(membershipIdStr);
+
+    res.json(new AppResponse('Membership invoice retrieved successfully', invoice));
+  } catch (error: any) {
+    const statusCode = error instanceof AppError ? error.status : (error.status || 500);
+    res.status(statusCode).json(new AppResponse(error.message || 'Failed to retrieve membership invoice', {}, statusCode));
+  }
+};
+
+/**
  * GET /api/invoices/:id
  * Get single invoice by ID
  */
@@ -45,6 +69,7 @@ export const getInvoiceById = async (req: Request, res: Response): Promise<void>
           },
         },
         saloon: true,
+        membership: true,
         booking: {
           include: {
             items: {

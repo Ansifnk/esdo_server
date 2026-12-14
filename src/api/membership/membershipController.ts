@@ -6,6 +6,7 @@ import AppResponse from '../../models/AppResponse';
 import AppError from '../../models/AppError';
 import { getPagination, getPaginationMeta } from '../../utils/pagination';
 import { getCustomerMembershipSummary, activateMembershipPayment } from './membershipService';
+import { createMembershipInvoiceInTx } from '../invoice/invoiceService';
 import { RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET } from '../../configs/env';
 
 // Initialize Razorpay client instance
@@ -70,6 +71,16 @@ export const getMemberships = async (req: Request, res: Response): Promise<void>
           },
           _count: {
             select: { transactions: true },
+          },
+          invoice: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              subtotal: true,
+              taxAmount: true,
+              totalAmount: true,
+              issuedAt: true,
+            },
           },
         },
       }),
@@ -136,6 +147,7 @@ export const createMembership = async (req: Request, res: Response): Promise<voi
           startDate: new Date(),
           endDate: parsedEndDate,
           isActive: true,
+          source: 'ADMIN',
           note: note || '',
         },
         include: {
@@ -145,6 +157,7 @@ export const createMembership = async (req: Request, res: Response): Promise<voi
               name: true,
               phone: true,
               email: true,
+              defaultSaloonId: true,
             },
           },
         },
@@ -161,7 +174,13 @@ export const createMembership = async (req: Request, res: Response): Promise<voi
         },
       });
 
-      return newMembership;
+      const adminSaloonId = req.user && 'saloonId' in req.user ? req.user.saloonId : null;
+      const createdInvoice = await createMembershipInvoiceInTx(tx, newMembership, {
+        source: 'ADMIN',
+        saloonId: adminSaloonId || newMembership.customer?.defaultSaloonId || null,
+      });
+
+      return { ...newMembership, invoice: createdInvoice };
     });
 
     res.status(201).json(new AppResponse('Membership provided successfully', membership, 201));
@@ -183,6 +202,7 @@ export const getMembershipById = async (req: Request, res: Response): Promise<vo
       where: { id: String(id) },
       include: {
         customer: true,
+        invoice: true,
         transactions: {
           orderBy: { createdAt: 'desc' },
           include: {
@@ -538,6 +558,7 @@ export const verifyAndActivateMembership = async (req: Request, res: Response): 
         {
           membership: result.newMembership,
           payment: result.updatedPayment,
+          invoice: result.invoice,
           summary: result.summary,
         },
         201

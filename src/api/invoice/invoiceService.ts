@@ -265,3 +265,191 @@ export async function generateOrGetInvoiceForBooking(bookingId: string) {
     throw err;
   }
 }
+
+export interface TaxInclusiveBreakdown {
+  subtotal: number;
+  taxAmount: number;
+  totalAmount: number;
+}
+
+/**
+ * Compute base (taxable) subtotal and tax amount from a tax-inclusive total.
+ * E.g. ₹1000 inclusive of 5% GST -> subtotal ₹952.38, taxAmount ₹47.62, totalAmount ₹1000.
+ */
+export function calculateTaxInclusiveBreakdown(
+  totalAmount: number,
+  gstRate: number = 0.05
+): TaxInclusiveBreakdown {
+  const roundedTotal = Math.round(Number(totalAmount || 0) * 100) / 100;
+  if (roundedTotal <= 0) {
+    return { subtotal: 0, taxAmount: 0, totalAmount: 0 };
+  }
+  const subtotal = Math.round((roundedTotal / (1 + gstRate)) * 100) / 100;
+  const taxAmount = Math.round((roundedTotal - subtotal) * 100) / 100;
+  return {
+    subtotal,
+    taxAmount,
+    totalAmount: roundedTotal,
+  };
+}
+
+const membershipInvoiceInclude = {
+  customer: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      phone: true,
+      defaultSaloonId: true,
+    },
+  },
+  saloon: true,
+  membership: true,
+};
+
+/**
+ * Create a tax-inclusive (5% GST) invoice for a paid membership inside an existing Prisma transaction.
+ * Returns null if membership.amount <= 0.
+ */
+export async function createMembershipInvoiceInTx(
+  tx: any,
+  membership: {
+    id: string;
+    customerId: string;
+    amount: number;
+    initialValue?: number;
+    note?: string | null;
+    startDate?: Date;
+    createdAt?: Date;
+    source?: 'ADMIN' | 'WEBSITE' | string;
+    customer?: { defaultSaloonId?: string | null } | null;
+  },
+  options?: { source?: 'ADMIN' | 'WEBSITE' | string; saloonId?: string | null }
+) {
+  const totalPaid = Math.round(Number(membership.amount || 0) * 100) / 100;
+  if (totalPaid <= 0) {
+    return null;
+  }
+
+  const existing = await tx.invoice.findUnique({
+    where: { membershipId: membership.id },
+    include: membershipInvoiceInclude,
+  });
+  if (existing) {
+    return existing;
+  }
+
+  const source = options?.source || membership.source || 'WEBSITE';
+  const issuedDate = membership.startDate || membership.createdAt || new Date();
+  const allocated = await allocateNextInvoiceNumber(source, issuedDate, tx);
+
+  let saloonId = options?.saloonId ?? membership.customer?.defaultSaloonId ?? null;
+  if (!saloonId) {
+    const cust = await tx.customer.findUnique({
+      where: { id: membership.customerId },
+      select: { defaultSaloonId: true },
+    });
+    saloonId = cust?.defaultSaloonId || null;
+  }
+
+  const { subtotal, taxAmount, totalAmount } = calculateTaxInclusiveBreakdown(totalPaid, 0.05);
+  const planTitle = (membership.note || '').trim();
+  const itemName = planTitle
+    ? (planTitle.toLowerCase().includes('membership') ? planTitle : `${planTitle} Membership`)
+    : 'ES_DO Membership';
+
+  const itemSnapshots = [
+    {
+      id: membership.id,
+      name: itemName,
+      type: 'Membership',
+      gender: null,
+      sacCode: '999729',
+      staffName: null,
+      date: issuedDate.toISOString(),
+      timeSlot: '',
+      actualPrice: subtotal,
+      discountAmount: 0,
+      price: subtotal,
+    },
+  ];
+
+  return tx.invoice.create({
+    data: {
+      invoiceNumber: allocated.invoiceNumber,
+      channelPrefix: allocated.channelPrefix,
+      seqNumber: allocated.seqNumber,
+      membershipId: membership.id,
+      customerId: membership.customerId,
+      saloonId,
+      subtotal,
+      discount: 0,
+      couponDiscount: 0,
+      rewardDiscount: 0,
+      taxAmount,
+      totalAmount,
+      items: itemSnapshots,
+      issuedAt: issuedDate,
+    },
+    include: membershipInvoiceInclude,
+  });
+}
+
+/**
+ * Generate or retrieve an invoice for a paid membership.
+ */
+export async function generateOrGetInvoiceForMembership(membershipId: string) {
+  const existingInvoice = await prisma.invoice.findUnique({
+    where: { membershipId },
+    include: membershipInvoiceInclude,
+  });
+
+  if (existingInvoice) {
+    return existingInvoice;
+  }
+
+  const membership = await prisma.membership.findUnique({
+    where: { id: membershipId },
+    include: {
+      customer: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          defaultSaloonId: true,
+        },
+      },
+    },
+  });
+
+  if (!membership) {
+    throw new AppError('Membership not found', 404);
+  }
+
+  if (Number(membership.amount || 0) <= 0) {
+    throw new AppError('Invoices are only generated for paid memberships', 400);
+  }
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      return createMembershipInvoiceInTx(tx, membership, {
+        source: membership.source || 'WEBSITE',
+        saloonId: membership.customer?.defaultSaloonId || null,
+      });
+    });
+  } catch (err: any) {
+    if (err.code === 'P2002') {
+      const target = err.meta?.target;
+      const targetStr = Array.isArray(target) ? target.join(',') : String(target || '');
+      if (targetStr.includes('membershipId')) {
+        const alreadyCreated = await prisma.invoice.findUnique({
+          where: { membershipId },
+          include: membershipInvoiceInclude,
+        });
+        if (alreadyCreated) return alreadyCreated;
+      }
+    }
+    throw err;
+  }
+}

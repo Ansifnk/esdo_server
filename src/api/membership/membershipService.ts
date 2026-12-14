@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { prisma } from '../../lib/prisma';
 import AppError from '../../models/AppError';
 import { RAZORPAY_KEY_SECRET } from '../../configs/env';
+import { createMembershipInvoiceInTx } from '../invoice/invoiceService';
 
 export interface MembershipSummary {
   hasMembership: boolean;
@@ -32,6 +33,18 @@ export async function getCustomerMembershipSummary(customerId: string): Promise<
         { endDate: { gte: now } },
       ],
     },
+    include: {
+      invoice: {
+        select: {
+          id: true,
+          invoiceNumber: true,
+          subtotal: true,
+          taxAmount: true,
+          totalAmount: true,
+          issuedAt: true,
+        },
+      },
+    },
     orderBy: [
       // Expiring first, infinite (null) last
       { endDate: 'asc' },
@@ -45,6 +58,18 @@ export async function getCustomerMembershipSummary(customerId: string): Promise<
       customerId,
       isActive: true,
       endDate: { lt: now },
+    },
+    include: {
+      invoice: {
+        select: {
+          id: true,
+          invoiceNumber: true,
+          subtotal: true,
+          taxAmount: true,
+          totalAmount: true,
+          issuedAt: true,
+        },
+      },
     },
     orderBy: { endDate: 'desc' },
   });
@@ -210,6 +235,7 @@ export async function activateMembershipPayment({
     return {
       newMembership: existingMembership,
       updatedPayment: payment,
+      invoice: existingMembership?.invoice || null,
       summary,
       alreadyProcessed: true,
     };
@@ -299,11 +325,12 @@ export async function activateMembershipPayment({
         startDate,
         endDate,
         isActive: true,
+        source: 'WEBSITE',
         note,
       },
       include: {
         customer: {
-          select: { id: true, name: true, phone: true, email: true },
+          select: { id: true, name: true, phone: true, email: true, defaultSaloonId: true },
         },
       },
     });
@@ -326,7 +353,13 @@ export async function activateMembershipPayment({
       },
     });
 
-    return { newMembership, updatedPayment };
+    // 5. Create tax-inclusive (5% GST) Invoice for paid membership
+    const createdInvoice = await createMembershipInvoiceInTx(tx, newMembership, {
+      source: 'WEBSITE',
+      saloonId: newMembership.customer?.defaultSaloonId || null,
+    });
+
+    return { newMembership, updatedPayment, createdInvoice };
   });
 
   const updatedSummary = await getCustomerMembershipSummary(customerId);
@@ -334,6 +367,7 @@ export async function activateMembershipPayment({
   return {
     newMembership: result.newMembership,
     updatedPayment: result.updatedPayment,
+    invoice: result.createdInvoice,
     summary: updatedSummary,
     alreadyProcessed: false,
   };
