@@ -26,6 +26,7 @@ export const createService = async (req: Request, res: Response): Promise<void> 
     await body('duration').optional().isInt({ min: 0 }).withMessage('Duration must be a positive integer').run(req);
     await body('orderNo').optional().isInt({ min: 0 }).withMessage('Order number must be a positive integer').run(req);
     await body('isActive').optional().isBoolean().withMessage('isActive must be a boolean').run(req);
+    await body('tags').optional().isArray().withMessage('tags must be an array').run(req);
     await body('relatedServiceIds').optional().isArray().withMessage('relatedServiceIds must be an array').run(req);
 
     const errors = validationResult(req);
@@ -53,6 +54,7 @@ export const createService = async (req: Request, res: Response): Promise<void> 
       duration = 0,
       orderNo = 0,
       isActive = true,
+      tags = [],
       relatedServiceIds = [],
     } = req.body;
 
@@ -123,6 +125,7 @@ export const createService = async (req: Request, res: Response): Promise<void> 
         duration,
         orderNo: Number(orderNo) || 0,
         isActive: isActive !== undefined ? Boolean(isActive) : true,
+        tags: Array.isArray(tags) ? tags : [],
         saloon: { connect: { id: saloonId } },
         categories: {
           connect: categoryIds.map((id: string) => ({ id })),
@@ -369,6 +372,7 @@ export const updateService = async (req: Request, res: Response): Promise<void> 
     await body('duration').optional().isInt({ min: 0 }).withMessage('Duration must be a positive integer').run(req);
     await body('orderNo').optional().isInt({ min: 0 }).withMessage('Order number must be a positive integer').run(req);
     await body('isActive').optional().isBoolean().withMessage('isActive must be a boolean').run(req);
+    await body('tags').optional().isArray().withMessage('tags must be an array').run(req);
     await body('relatedServiceIds').optional().isArray().withMessage('relatedServiceIds must be an array').run(req);
 
     const errors = validationResult(req);
@@ -397,6 +401,7 @@ export const updateService = async (req: Request, res: Response): Promise<void> 
       duration,
       orderNo,
       isActive,
+      tags,
       relatedServiceIds,
     } = req.body;
 
@@ -486,6 +491,7 @@ export const updateService = async (req: Request, res: Response): Promise<void> 
         duration: duration !== undefined ? duration : existingService.duration,
         orderNo: orderNo !== undefined ? Number(orderNo) : existingService.orderNo,
         isActive: isActive !== undefined ? Boolean(isActive) : existingService.isActive,
+        tags: tags !== undefined && Array.isArray(tags) ? tags : existingService.tags,
         categories: categoryIds !== undefined ? {
           set: categoryIds.map((cid: string) => ({ id: cid })),
         } : undefined,
