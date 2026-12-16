@@ -99,11 +99,11 @@ export const getMemberships = async (req: Request, res: Response): Promise<void>
 /**
  * POST /api/membership
  * Admin: Create / Provide a membership for a customer
- * Body: { customerId, amount, value, endDate?, note? }
+ * Body: { customerId, amount, value, startDate?, endDate?, note? }
  */
 export const createMembership = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { customerId, amount, value, endDate, note } = req.body;
+    const { customerId, amount, value, startDate, endDate, note } = req.body;
 
     if (!customerId) {
       throw new AppError('Customer ID is required', 400);
@@ -128,6 +128,14 @@ export const createMembership = async (req: Request, res: Response): Promise<voi
       throw new AppError('Customer not found', 404);
     }
 
+    let parsedStartDate = new Date();
+    if (startDate && typeof startDate === 'string' && startDate.trim() !== '') {
+      parsedStartDate = new Date(startDate);
+      if (isNaN(parsedStartDate.getTime())) {
+        throw new AppError('Invalid start date format', 400);
+      }
+    }
+
     let parsedEndDate: Date | null = null;
     if (endDate && typeof endDate === 'string' && endDate.trim() !== '') {
       parsedEndDate = new Date(endDate);
@@ -144,7 +152,7 @@ export const createMembership = async (req: Request, res: Response): Promise<voi
           amount: numAmount,
           initialValue: numValue,
           balance: numValue,
-          startDate: new Date(),
+          startDate: parsedStartDate,
           endDate: parsedEndDate,
           isActive: true,
           source: 'ADMIN',
@@ -237,7 +245,7 @@ export const getMembershipById = async (req: Request, res: Response): Promise<vo
 export const updateMembership = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const { endDate, isActive, note, addBalance } = req.body;
+    const { startDate, endDate, isActive, note, addBalance } = req.body;
 
     const existing = await prisma.membership.findUnique({
       where: { id: String(id) },
@@ -248,6 +256,14 @@ export const updateMembership = async (req: Request, res: Response): Promise<voi
     }
 
     const updateData: any = {};
+
+    if (startDate !== undefined && startDate !== null && String(startDate).trim() !== '') {
+      const parsedStart = new Date(startDate);
+      if (isNaN(parsedStart.getTime())) {
+        throw new AppError('Invalid start date format', 400);
+      }
+      updateData.startDate = parsedStart;
+    }
 
     if (endDate !== undefined) {
       if (endDate === null || endDate === '') {
@@ -289,16 +305,37 @@ export const updateMembership = async (req: Request, res: Response): Promise<voi
         });
       }
 
-      return tx.membership.update({
+      const updatedMembership = await tx.membership.update({
         where: { id: String(id) },
         data: updateData,
         include: {
           customer: true,
+          invoice: true,
           transactions: {
             orderBy: { createdAt: 'desc' },
           },
         },
       });
+
+      if (updateData.startDate && updatedMembership.invoice) {
+        const existingItems = Array.isArray(updatedMembership.invoice.items)
+          ? (updatedMembership.invoice.items as any[])
+          : [];
+        const updatedItems = existingItems.map((item) => ({
+          ...item,
+          date: updateData.startDate.toISOString(),
+        }));
+
+        await tx.invoice.update({
+          where: { id: updatedMembership.invoice.id },
+          data: {
+            issuedAt: updateData.startDate,
+            items: updatedItems,
+          },
+        });
+      }
+
+      return updatedMembership;
     });
 
     res.json(new AppResponse('Membership updated successfully', updated));
