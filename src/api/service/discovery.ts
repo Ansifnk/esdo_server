@@ -102,6 +102,10 @@ async function getPopularForYou(
           customerId,
           status: { not: BookingStatus.CANCELLED },
         },
+        service: {
+          isActive: true,
+          serviceGender: baseWhere.serviceGender,
+        },
       },
       select: {
         service: {
@@ -188,39 +192,120 @@ async function getMostBooked(
   return hydrateAndBackfill(orderedIds, countsMap, baseWhere, limit, 'bookingCount');
 }
 
-async function getPreWeddingPicks(baseWhere: any, limit: number) {
-  const tagged = await prisma.service.findMany({
-    where: {
-      ...baseWhere,
-      tags: { has: 'PRE_WEDDING' },
-    },
-    select: SERVICE_DISCOVERY_SELECT,
-    orderBy: [{ orderNo: 'asc' }, { avgRating: 'desc' }],
-    take: limit,
-  });
+const PACKAGE_DISCOVERY_SELECT = {
+  id: true,
+  orderNo: true,
+  name: true,
+  nickName: true,
+  description: true,
+  primaryImage: true,
+  price: true,
+  discountPrice: true,
+  gender: true,
+  saloonId: true,
+  tags: true,
+  services: {
+    select: { id: true },
+  },
+};
 
-  if (tagged.length > 0) {
-    return tagged;
+function mapPackageToDiscoveryItem(pkg: any) {
+  return {
+    id: pkg.id,
+    orderNo: pkg.orderNo,
+    name: pkg.name,
+    shortDescription: pkg.description,
+    description: pkg.description,
+    primaryImage: pkg.primaryImage,
+    price: pkg.price,
+    discountPrice: pkg.discountPrice,
+    serviceGender: pkg.gender,
+    saloonId: pkg.saloonId,
+    tags: pkg.tags,
+    servicesCount: Array.isArray(pkg.services) ? pkg.services.length : 0,
+    isPackage: true,
+  };
+}
+
+async function getPreWeddingPicks(
+  gender: ServiceGender,
+  saloonId: string | undefined,
+  baseWhere: any,
+  limit: number
+) {
+  const basePackageWhere: any = {
+    isCustom: false,
+    gender: { in: [gender, ServiceGender.UNI] },
+    ...(saloonId ? { saloonId } : {}),
+  };
+
+  const [taggedPackages, taggedServices] = await Promise.all([
+    prisma.package.findMany({
+      where: {
+        ...basePackageWhere,
+        tags: { has: 'PRE_WEDDING' },
+      },
+      select: PACKAGE_DISCOVERY_SELECT,
+      orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
+      take: limit,
+    }),
+    prisma.service.findMany({
+      where: {
+        ...baseWhere,
+        tags: { has: 'PRE_WEDDING' },
+      },
+      select: SERVICE_DISCOVERY_SELECT,
+      orderBy: [{ orderNo: 'asc' }, { avgRating: 'desc' }],
+      take: limit,
+    }),
+  ]);
+
+  if (taggedPackages.length > 0 || taggedServices.length > 0) {
+    return [
+      ...taggedPackages.map(mapPackageToDiscoveryItem),
+      ...taggedServices.map((s) => ({ ...s, isPackage: false })),
+    ].slice(0, limit);
   }
 
-  // Fallback to Bridal / Pre-wedding / Wedding / Groom categories or names
+  // Fallback to Bridal / Pre-wedding / Wedding / Groom keywords on packages & services
   const keywords = ['bridal', 'pre-wedding', 'pre wedding', 'wedding', 'groom'];
-  const keywordOr = keywords.flatMap((kw) => [
+  const packageKeywordOr = keywords.flatMap((kw) => [
+    { name: { contains: kw, mode: 'insensitive' as const } },
+    { nickName: { contains: kw, mode: 'insensitive' as const } },
+    { description: { contains: kw, mode: 'insensitive' as const } },
+  ]);
+  const serviceKeywordOr = keywords.flatMap((kw) => [
     { name: { contains: kw, mode: 'insensitive' as const } },
     { nickName: { contains: kw, mode: 'insensitive' as const } },
     { categories: { some: { name: { contains: kw, mode: 'insensitive' as const } } } },
     { subCategories: { some: { name: { contains: kw, mode: 'insensitive' as const } } } },
   ]);
 
-  return prisma.service.findMany({
-    where: {
-      ...baseWhere,
-      OR: keywordOr,
-    },
-    select: SERVICE_DISCOVERY_SELECT,
-    orderBy: [{ orderNo: 'asc' }, { avgRating: 'desc' }],
-    take: limit,
-  });
+  const [fallbackPackages, fallbackServices] = await Promise.all([
+    prisma.package.findMany({
+      where: {
+        ...basePackageWhere,
+        OR: packageKeywordOr,
+      },
+      select: PACKAGE_DISCOVERY_SELECT,
+      orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
+      take: limit,
+    }),
+    prisma.service.findMany({
+      where: {
+        ...baseWhere,
+        OR: serviceKeywordOr,
+      },
+      select: SERVICE_DISCOVERY_SELECT,
+      orderBy: [{ orderNo: 'asc' }, { avgRating: 'desc' }],
+      take: limit,
+    }),
+  ]);
+
+  return [
+    ...fallbackPackages.map(mapPackageToDiscoveryItem),
+    ...fallbackServices.map((s) => ({ ...s, isPackage: false })),
+  ].slice(0, limit);
 }
 
 async function getTrendingNearYou(
@@ -275,7 +360,7 @@ export const getDiscoveryServices = async (req: Request, res: Response): Promise
     const [popularForYou, mostBooked, preWeddingPicks, trendingNearYou] = await Promise.all([
       getPopularForYou(customerId, baseWhere, limit),
       getMostBooked(baseWhere, saloonId, limit),
-      getPreWeddingPicks(baseWhere, limit),
+      getPreWeddingPicks(gender, saloonId, baseWhere, limit),
       getTrendingNearYou(baseWhere, saloonId, limit),
     ]);
 

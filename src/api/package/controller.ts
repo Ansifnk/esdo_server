@@ -163,6 +163,7 @@ export const createPackage = async (req: Request, res: Response): Promise<void> 
     await body('primaryImage').optional().isString().withMessage('Primary image must be a string').run(req);
     await body('images').optional().isArray().withMessage('Images must be an array of strings').run(req);
     await body('serviceIds').optional().isArray().withMessage('serviceIds must be an array').run(req);
+    await body('tags').optional().isArray().withMessage('tags must be an array').run(req);
     await body('orderNo').optional().isInt({ min: 0 }).withMessage('Order number must be a positive integer').run(req);
 
     const errors = validationResult(req);
@@ -182,6 +183,7 @@ export const createPackage = async (req: Request, res: Response): Promise<void> 
       primaryImage = '',
       images = [],
       serviceIds = [],
+      tags = [],
       orderNo = 0,
     } = req.body;
 
@@ -264,6 +266,7 @@ export const createPackage = async (req: Request, res: Response): Promise<void> 
         gender,
         primaryImage,
         images,
+        tags: Array.isArray(tags) ? tags : [],
         orderNo: Number(orderNo) || 0,
         isCustom: false,
         saloon: { connect: { id: saloonId } },
@@ -424,6 +427,7 @@ export const updatePackage = async (req: Request, res: Response): Promise<void> 
     await body('primaryImage').optional().isString().withMessage('Primary image must be a string').run(req);
     await body('images').optional().isArray().withMessage('Images must be an array of strings').run(req);
     await body('serviceIds').optional().isArray().withMessage('serviceIds must be an array').run(req);
+    await body('tags').optional().isArray().withMessage('tags must be an array').run(req);
     await body('orderNo').optional().isInt({ min: 0 }).withMessage('Order number must be a positive integer').run(req);
 
     const errors = validationResult(req);
@@ -444,6 +448,7 @@ export const updatePackage = async (req: Request, res: Response): Promise<void> 
       primaryImage,
       images,
       serviceIds,
+      tags,
       orderNo,
     } = req.body;
 
@@ -536,6 +541,7 @@ export const updatePackage = async (req: Request, res: Response): Promise<void> 
         saloonId: saloonId !== undefined ? saloonId : existingPackage.saloonId,
         primaryImage: primaryImage !== undefined ? primaryImage : existingPackage.primaryImage,
         images: images !== undefined ? images : existingPackage.images,
+        tags: tags !== undefined && Array.isArray(tags) ? tags : existingPackage.tags,
         orderNo: orderNo !== undefined ? Number(orderNo) : existingPackage.orderNo,
         services: serviceIds !== undefined ? {
           set: serviceIds.map((sid: string) => ({ id: sid })),
