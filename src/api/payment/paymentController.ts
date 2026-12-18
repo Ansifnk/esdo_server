@@ -20,6 +20,7 @@ import { referralService } from '../rewards/referralService';
 import { RewardTxType, PaymentMode } from '../../generated/prisma/enums';
 import { sendBookingDetailsSms } from '../../utils/smsUtils';
 import { getItemOriginalPrice, getItemDiscountedPrice } from '../cart/cartController';
+import { evaluateTargetedOfferEligibility } from '../booking/bookingService';
 
 // Initialize Razorpay client instance
 const razorpay = new Razorpay({
@@ -59,6 +60,12 @@ async function getCartTotalAndDiscount(cart: any) {
         customers: {
           select: { id: true },
         },
+        services: {
+          select: { id: true },
+        },
+        packages: {
+          select: { id: true },
+        },
       },
     });
 
@@ -89,18 +96,30 @@ async function getCartTotalAndDiscount(cart: any) {
         }
       }
 
+      const { hasEligibleItem, eligibleSubtotal } = evaluateTargetedOfferEligibility(
+        offer,
+        items.map((item: any) => ({
+          serviceId: item.serviceId || item.service?.id || null,
+          packageId: item.packageId || item.package?.id || null,
+          price: getItemDiscountedPrice(item),
+        })),
+        subtotal
+      );
+
       if (!isCustomerAllowed) {
         discount = 0;
       } else if (!isFirstServiceEligible) {
         discount = 0;
       } else if (!isDateValid) {
         discount = 0;
+      } else if (!hasEligibleItem) {
+        discount = 0;
       } else if (offer.minCartValue && offer.minCartValue > 0 && subtotal < offer.minCartValue) {
         discount = 0;
       } else if (offer.discountType === 'PERCENTAGE') {
-        discount = (subtotal * offer.discountValue) / 100;
+        discount = Math.min((eligibleSubtotal * offer.discountValue) / 100, eligibleSubtotal);
       } else if (offer.discountType === 'FIXED') {
-        discount = offer.discountValue;
+        discount = Math.min(offer.discountValue, eligibleSubtotal);
       }
     } else {
       try {

@@ -2,11 +2,68 @@ import { prisma } from '../../lib/prisma';
 import AppError from '../../models/AppError';
 import { referralService } from '../rewards/referralService';
 
+export interface CouponTargetItem {
+  serviceId?: string | null;
+  packageId?: string | null;
+  price: number;
+}
+
+export interface TargetedOfferEligibilityResult {
+  isTargeted: boolean;
+  hasEligibleItem: boolean;
+  eligibleSubtotal: number;
+}
+
+/**
+ * Evaluates whether an offer's service/package targeting applies to the given items
+ * and computes the subtotal of eligible items.
+ */
+export function evaluateTargetedOfferEligibility(
+  offer: {
+    services?: Array<{ id: string }>;
+    packages?: Array<{ id: string }>;
+  },
+  items: CouponTargetItem[] = [],
+  fallbackTotalSubtotal = 0
+): TargetedOfferEligibilityResult {
+  const targetedServiceIds = new Set((offer.services || []).map((s) => s.id));
+  const targetedPackageIds = new Set((offer.packages || []).map((p) => p.id));
+  const isTargeted = targetedServiceIds.size > 0 || targetedPackageIds.size > 0;
+
+  if (!isTargeted) {
+    return {
+      isTargeted: false,
+      hasEligibleItem: true,
+      eligibleSubtotal: fallbackTotalSubtotal,
+    };
+  }
+
+  let hasEligibleItem = false;
+  let eligibleSubtotal = 0;
+
+  for (const item of items) {
+    const matchesService = Boolean(item.serviceId && targetedServiceIds.has(item.serviceId));
+    const matchesPackage = Boolean(item.packageId && targetedPackageIds.has(item.packageId));
+
+    if (matchesService || matchesPackage) {
+      hasEligibleItem = true;
+      eligibleSubtotal += Math.max(0, Number(item.price) || 0);
+    }
+  }
+
+  return {
+    isTargeted: true,
+    hasEligibleItem,
+    eligibleSubtotal: Math.round(eligibleSubtotal * 100) / 100,
+  };
+}
+
 export interface ValidateBookingCouponParams {
   couponCode?: string | null;
   customerId?: string | null;
   subtotal: number;
   saloonId?: string | null;
+  items?: CouponTargetItem[];
 }
 
 export interface ValidatedBookingCouponResult {
@@ -27,6 +84,7 @@ export async function validateAndCalculateCouponDiscount({
   customerId,
   subtotal,
   saloonId,
+  items = [],
 }: ValidateBookingCouponParams): Promise<ValidatedBookingCouponResult> {
   const trimmed = typeof couponCode === 'string' ? couponCode.trim() : '';
   if (!trimmed) {
@@ -40,6 +98,12 @@ export async function validateAndCalculateCouponDiscount({
     },
     include: {
       customers: {
+        select: { id: true },
+      },
+      services: {
+        select: { id: true },
+      },
+      packages: {
         select: { id: true },
       },
     },
@@ -89,14 +153,19 @@ export async function validateAndCalculateCouponDiscount({
       );
     }
 
+    const { hasEligibleItem, eligibleSubtotal } = evaluateTargetedOfferEligibility(offer, items, subtotal);
+    if (!hasEligibleItem) {
+      throw new AppError('This coupon code is not valid for the selected services or packages.', 400);
+    }
+
     let rawDiscount = 0;
     if (offer.discountType === 'PERCENTAGE') {
-      rawDiscount = Math.round(((subtotal * offer.discountValue) / 100) * 100) / 100;
+      rawDiscount = Math.round(((eligibleSubtotal * offer.discountValue) / 100) * 100) / 100;
     } else if (offer.discountType === 'FIXED') {
       rawDiscount = offer.discountValue;
     }
 
-    const couponDiscount = Math.max(0, Math.min(rawDiscount, subtotal));
+    const couponDiscount = Math.max(0, Math.min(rawDiscount, eligibleSubtotal));
 
     return {
       couponCode: offer.couponCode,

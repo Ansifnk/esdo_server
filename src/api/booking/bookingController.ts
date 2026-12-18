@@ -969,6 +969,11 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
         customerId: targetCustomerId,
         subtotal,
         saloonId: targetSaloonId,
+        items: processedItems.map((item) => ({
+          serviceId: item.serviceId,
+          packageId: item.packageId,
+          price: item.price,
+        })),
       });
       finalCouponCode = couponResult.couponCode;
       couponDiscount = couponResult.couponDiscount;
@@ -1220,6 +1225,7 @@ export const validateAdminBookingCoupon = async (req: Request, res: Response): P
       subtotal = 0,
       saloonId,
       paymentMode,
+      items = [],
     } = req.body;
 
     if (paymentMode === PaymentMode.MEMBERSHIP) {
@@ -1238,11 +1244,20 @@ export const validateAdminBookingCoupon = async (req: Request, res: Response): P
       throw new AppError('Subtotal must be a valid non-negative number', 400);
     }
 
+    const normalizedItems = Array.isArray(items)
+      ? items.map((item: any) => ({
+          serviceId: typeof item?.serviceId === 'string' && item.serviceId.trim() ? item.serviceId.trim() : null,
+          packageId: typeof item?.packageId === 'string' && item.packageId.trim() ? item.packageId.trim() : null,
+          price: Number(item?.price) || 0,
+        }))
+      : [];
+
     const result = await validateAndCalculateCouponDiscount({
       couponCode: typeof couponCode === 'string' ? couponCode : '',
       customerId: typeof customerId === 'string' && customerId.trim() ? customerId.trim() : null,
       subtotal: numericSubtotal,
       saloonId: typeof targetSaloonId === 'string' && targetSaloonId.trim() ? targetSaloonId.trim() : null,
+      items: normalizedItems,
     });
 
     res.json(new AppResponse('Coupon validated successfully', result));
