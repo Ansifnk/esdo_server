@@ -9,7 +9,7 @@ import { generateOrGetInvoiceForBooking, isMembershipOnlyBooking } from '../invo
 import { deductCustomerMembershipBalance, getCustomerMembershipSummary } from '../membership/membershipService';
 import { rewardCoinService } from '../rewards/rewardCoinService';
 import { referralService } from '../rewards/referralService';
-import { isStaffSlotAvailable, getTimeSlotsForDuration, normalizeTimeSlot, extractDateMatchKey, doSlotRangesOverlap, timeSlotToMinutes, SECTION_DURATION_MINUTES } from '../staff/controller';
+import { isStaffSlotAvailable, isServiceSlotAvailable, getTimeSlotsForDuration, normalizeTimeSlot, extractDateMatchKey, doSlotRangesOverlap, timeSlotToMinutes, SECTION_DURATION_MINUTES } from '../staff/controller';
 import { sendBookingDetailsSms, sendServiceAfterCareSms } from '../../utils/smsUtils';
 import { validateAndCalculateCouponDiscount } from './bookingService';
 
@@ -807,8 +807,9 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
         throw new AppError(`Item #${i + 1} cannot specify both serviceId and packageId`, 400);
       }
 
-      if (isDummy && (!item.staffId || typeof item.staffId !== 'string' || !item.staffId.trim())) {
-        throw new AppError(`Stylist is required for dummy booking item #${i + 1}`, 400);
+      const hasStaff = Boolean(item.staffId && typeof item.staffId === 'string' && item.staffId.trim());
+      if (isDummy && !hasService && !hasStaff) {
+        throw new AppError(`Service or stylist is required for dummy booking item #${i + 1}`, 400);
       }
 
       let price = (item.price !== undefined && item.price !== null && !isNaN(Number(item.price)))
@@ -919,9 +920,21 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
         }
 
         // Validate against stylist schedule and existing bookings
-        const slotAvailability = await isStaffSlotAvailable(cleanStaffId, formattedDate, rawSlot, itemDuration);
+        const slotAvailability = await isStaffSlotAvailable(cleanStaffId, formattedDate, rawSlot, isDummy ? SECTION_DURATION_MINUTES : itemDuration);
         if (!slotAvailability.available) {
           throw new AppError(slotAvailability.reason || `Time slot "${rawSlot}" is not available`, 400);
+        }
+      }
+
+      if (cleanServiceId && rawSlot && !isCompleted) {
+        const serviceAvailability = await isServiceSlotAvailable(
+          cleanServiceId,
+          formattedDate,
+          rawSlot,
+          isDummy ? SECTION_DURATION_MINUTES : itemDuration
+        );
+        if (!serviceAvailability.available) {
+          throw new AppError(serviceAvailability.reason || `Time slot "${rawSlot}" is blocked for this service`, 400);
         }
       }
 
@@ -937,16 +950,21 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
       });
     }
 
-    // For dummy bookings, enforce a single stylist, single date, and consecutive 30-minute time slots
+    // For dummy bookings, enforce a single service/stylist target, single date, and consecutive 30-minute time slots
     if (isDummy && processedItems.length > 1) {
       const firstStaffId = processedItems[0].staffId;
+      const firstServiceId = processedItems[0].serviceId;
       const firstDateKey = extractDateMatchKey(processedItems[0].date);
       const sortedMinutes: number[] = [];
 
       for (const p of processedItems) {
-        if (p.staffId !== firstStaffId || extractDateMatchKey(p.date) !== firstDateKey) {
+        if (
+          p.staffId !== firstStaffId ||
+          p.serviceId !== firstServiceId ||
+          extractDateMatchKey(p.date) !== firstDateKey
+        ) {
           throw new AppError(
-            'Dummy booking slots must be for the same stylist and date.',
+            'Dummy booking slots must be for the same service, stylist, and date.',
             400
           );
         }
@@ -1132,7 +1150,7 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
               item.staffId,
               item.date,
               item.timeSlot,
-              item.duration,
+              isDummy ? SECTION_DURATION_MINUTES : item.duration,
               undefined,
               tx
             );
@@ -1141,6 +1159,29 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
               throw new AppError(
                 slotCheck.reason ||
                 `Time slot "${item.timeSlot}" is already booked. Please choose another time slot.`,
+                400
+              );
+            }
+          }
+
+          if (item.serviceId && item.timeSlot) {
+            const dateKey = extractDateMatchKey(item.date);
+            const serviceLockKey = `service_booking_${item.serviceId}_${dateKey}`;
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${serviceLockKey}))`;
+
+            const serviceCheck = await isServiceSlotAvailable(
+              item.serviceId,
+              item.date,
+              item.timeSlot,
+              isDummy ? SECTION_DURATION_MINUTES : item.duration,
+              undefined,
+              tx
+            );
+
+            if (!serviceCheck.available) {
+              throw new AppError(
+                serviceCheck.reason ||
+                `Time slot "${item.timeSlot}" is blocked for this service. Please choose another time slot.`,
                 400
               );
             }

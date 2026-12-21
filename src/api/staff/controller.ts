@@ -959,6 +959,75 @@ export async function isStaffSlotAvailable(
 }
 
 /**
+ * Checks if a service is blocked by a DUMMY_BOOKING on a given date and time slot (taking duration into account).
+ * Note: Only DUMMY_BOOKING blocks an entire service; regular CONFIRMED bookings only block the assigned stylist.
+ */
+export async function isServiceSlotAvailable(
+  serviceId: string,
+  dateStr: string,
+  timeSlotStr: string,
+  durationMinutes?: number | null,
+  excludeBookingId?: string,
+  prismaClient: any = prisma
+): Promise<{ available: boolean; reason?: string }> {
+  if (!serviceId || !dateStr || !timeSlotStr) {
+    return { available: true };
+  }
+
+  if (isSlotInPast(dateStr, timeSlotStr)) {
+    return {
+      available: false,
+      reason: 'Cannot book a past date or time slot. Please choose an upcoming time slot.',
+    };
+  }
+
+  const targetDateKey = extractDateMatchKey(dateStr);
+  const requiredSlots = getTimeSlotsForDuration(timeSlotStr, durationMinutes);
+  const requiredSet = new Set(requiredSlots);
+
+  const service = await prismaClient.service.findUnique({
+    where: { id: serviceId },
+    select: { id: true, name: true, isActive: true, duration: true },
+  });
+
+  if (!service) {
+    return { available: false, reason: 'Service not found.' };
+  }
+
+  const dummyItems = await prismaClient.bookingItem.findMany({
+    where: {
+      serviceId,
+      booking: {
+        status: 'DUMMY_BOOKING',
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
+      },
+    },
+    select: {
+      date: true,
+      timeSlot: true,
+      service: { select: { duration: true } },
+    },
+  });
+
+  for (const item of dummyItems) {
+    if (extractDateMatchKey(item.date || '') === targetDateKey && item.timeSlot) {
+      // Each DUMMY_BOOKING item represents a single 30-minute blocked slot
+      const bookedSlots = getTimeSlotsForDuration(item.timeSlot, SECTION_DURATION_MINUTES);
+      for (const bSlot of bookedSlots) {
+        if (requiredSet.has(bSlot)) {
+          return {
+            available: false,
+            reason: `The time slot "${bSlot}" is blocked for ${service.name}. Please choose another time slot.`,
+          };
+        }
+      }
+    }
+  }
+
+  return { available: true };
+}
+
+/**
  * GET /api/staffs/:id/booked-slots?date=...&serviceId=...&packageId=...&duration=...
  * Returns unavailable / already booked slots for a specific stylist on a date.
  * If schedule exists for that date, any slot removed from the schedule by the admin is returned in blockedSlots.
@@ -1120,6 +1189,36 @@ export const getStaffBookedSlots = async (req: Request, res: Response): Promise<
               const norm = normalizeTimeSlot(bSlot);
               if (norm && !blockedSlotsForDate.includes(norm)) {
                 blockedSlotsForDate.push(norm);
+              }
+            }
+          }
+        }
+      }
+
+      // 2b. If serviceId is provided, also block slots held by service-level DUMMY_BOOKING records
+      if (serviceId) {
+        const serviceDummyItems = await prisma.bookingItem.findMany({
+          where: {
+            serviceId: String(serviceId),
+            booking: { status: 'DUMMY_BOOKING' },
+          },
+          select: {
+            date: true,
+            timeSlot: true,
+            service: { select: { duration: true } },
+          },
+        });
+
+        for (const item of serviceDummyItems) {
+          if (!targetDateKey || extractDateMatchKey(item.date || '') === targetDateKey) {
+            if (item.timeSlot) {
+              // Each DUMMY_BOOKING item represents a single 30-minute blocked slot
+              const bookedSlots = getTimeSlotsForDuration(item.timeSlot, SECTION_DURATION_MINUTES);
+              for (const bSlot of bookedSlots) {
+                const norm = normalizeTimeSlot(bSlot);
+                if (norm && !blockedSlotsForDate.includes(norm)) {
+                  blockedSlotsForDate.push(norm);
+                }
               }
             }
           }
