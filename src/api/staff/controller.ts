@@ -884,10 +884,31 @@ export async function isStaffSlotAvailable(
       package: {
         select: {
           services: {
-            select: { duration: true },
+            select: { id: true, duration: true },
           },
         },
       },
+      serviceAssignments: {
+        select: { serviceId: true },
+      },
+    },
+  });
+
+  const existingServiceAssignments = await prismaClient.bookingItemServiceStaff.findMany({
+    where: {
+      staffId,
+      bookingItem: {
+        booking: {
+          status: { in: ['CONFIRMED', 'DUMMY_BOOKING'] },
+          ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
+        },
+      },
+    },
+    select: {
+      date: true,
+      timeSlot: true,
+      service: { select: { duration: true } },
+      bookingItem: { select: { date: true, timeSlot: true } },
     },
   });
 
@@ -895,8 +916,34 @@ export async function isStaffSlotAvailable(
 
   for (const item of existingBookings) {
     if (extractDateMatchKey(item.date || '') === targetDateKey && item.timeSlot) {
-      const bookedDuration = getItemDuration(item);
+      let bookedDuration: number | null = null;
+      if (item.package?.services && item.serviceAssignments && item.serviceAssignments.length > 0) {
+        const assignedServiceIds = new Set(item.serviceAssignments.map((a: any) => a.serviceId));
+        const unassignedServices = item.package.services.filter((s: any) => !assignedServiceIds.has(s.id));
+        if (unassignedServices.length === 0) {
+          continue;
+        }
+        bookedDuration = unassignedServices.reduce((sum: number, s: any) => sum + (s.duration || 0), 0) || 30;
+      } else {
+        bookedDuration = getItemDuration(item);
+      }
       const bookedSlots = getTimeSlotsForDuration(item.timeSlot, bookedDuration);
+      for (const bSlot of bookedSlots) {
+        if (requiredSet.has(bSlot)) {
+          return {
+            available: false,
+            reason: `The time slot "${bSlot}" is already booked for ${staff.name}. Please choose another time slot.`,
+          };
+        }
+      }
+    }
+  }
+
+  for (const assignment of existingServiceAssignments) {
+    const effectiveDate = assignment.date || assignment.bookingItem?.date || '';
+    const effectiveTimeSlot = assignment.timeSlot || assignment.bookingItem?.timeSlot || '';
+    if (extractDateMatchKey(effectiveDate) === targetDateKey && effectiveTimeSlot) {
+      const bookedSlots = getTimeSlotsForDuration(effectiveTimeSlot, assignment.service?.duration || 30);
       for (const bSlot of bookedSlots) {
         if (requiredSet.has(bSlot)) {
           return {
@@ -959,20 +1006,75 @@ export const getStaffBookedSlots = async (req: Request, res: Response): Promise<
           select: {
             services: {
               select: {
+                id: true,
                 duration: true,
               },
             },
           },
         },
+        serviceAssignments: {
+          select: {
+            serviceId: true,
+          },
+        },
       },
     });
 
-    const allBooked = bookingItems.map((b) => ({
-      date: b.date || '',
-      timeSlot: b.timeSlot || '',
-      duration: getItemDuration(b),
-      source: 'booking',
-    }));
+    const serviceAssignments = await prisma.bookingItemServiceStaff.findMany({
+      where: {
+        staffId: id,
+        bookingItem: {
+          booking: {
+            status: { in: ['CONFIRMED', 'DUMMY_BOOKING'] },
+          },
+        },
+      },
+      select: {
+        date: true,
+        timeSlot: true,
+        service: {
+          select: { duration: true },
+        },
+        bookingItem: {
+          select: { date: true, timeSlot: true },
+        },
+      },
+    });
+
+    const allBooked: Array<{ date: string; timeSlot: string; duration: number; source: string }> = [];
+
+    for (const b of bookingItems) {
+      if (b.package?.services && b.serviceAssignments && b.serviceAssignments.length > 0) {
+        const assignedServiceIds = new Set(b.serviceAssignments.map((a) => a.serviceId));
+        const unassignedServices = b.package.services.filter((s) => !assignedServiceIds.has(s.id));
+        if (unassignedServices.length === 0) {
+          continue;
+        }
+        const remainingDuration = unassignedServices.reduce((sum, s) => sum + (s.duration || 0), 0) || 30;
+        allBooked.push({
+          date: b.date || '',
+          timeSlot: b.timeSlot || '',
+          duration: remainingDuration,
+          source: 'booking',
+        });
+      } else {
+        allBooked.push({
+          date: b.date || '',
+          timeSlot: b.timeSlot || '',
+          duration: getItemDuration(b),
+          source: 'booking',
+        });
+      }
+    }
+
+    for (const assignment of serviceAssignments) {
+      allBooked.push({
+        date: assignment.date || assignment.bookingItem?.date || '',
+        timeSlot: assignment.timeSlot || assignment.bookingItem?.timeSlot || '',
+        duration: assignment.service?.duration || 30,
+        source: 'packageService',
+      });
+    }
 
     const targetDateKey = date ? extractDateMatchKey(String(date)) : null;
 

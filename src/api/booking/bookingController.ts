@@ -9,7 +9,7 @@ import { generateOrGetInvoiceForBooking, isMembershipOnlyBooking } from '../invo
 import { deductCustomerMembershipBalance, getCustomerMembershipSummary } from '../membership/membershipService';
 import { rewardCoinService } from '../rewards/rewardCoinService';
 import { referralService } from '../rewards/referralService';
-import { isStaffSlotAvailable, normalizeTimeSlot, extractDateMatchKey, doSlotRangesOverlap, timeSlotToMinutes, SECTION_DURATION_MINUTES } from '../staff/controller';
+import { isStaffSlotAvailable, getTimeSlotsForDuration, normalizeTimeSlot, extractDateMatchKey, doSlotRangesOverlap, timeSlotToMinutes, SECTION_DURATION_MINUTES } from '../staff/controller';
 import { sendBookingDetailsSms, sendServiceAfterCareSms } from '../../utils/smsUtils';
 import { validateAndCalculateCouponDiscount } from './bookingService';
 
@@ -36,6 +36,12 @@ export const getCustomerBookings = async (req: Request, res: Response): Promise<
               },
             },
             staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
           },
         },
         saloon: true,
@@ -99,6 +105,12 @@ export const getCustomerBookingById = async (req: Request, res: Response): Promi
               },
             },
             staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
           },
         },
         reviews: {
@@ -256,6 +268,12 @@ export const getAdminBookings = async (req: Request, res: Response): Promise<voi
                 },
               },
               staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
             },
           },
           reviews: {
@@ -334,6 +352,12 @@ export const getAdminBookingById = async (req: Request, res: Response): Promise<
               },
             },
             staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
           },
         },
         reviews: {
@@ -564,6 +588,12 @@ export const updateBookingStatus = async (req: Request, res: Response): Promise<
                 },
               },
               staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
             },
           },
         },
@@ -1070,6 +1100,12 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
               service: true,
               package: { include: { services: true } },
               staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
             },
           },
         },
@@ -1152,6 +1188,12 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
                 },
               },
               staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
             },
           },
         },
@@ -1264,6 +1306,230 @@ export const validateAdminBookingCoupon = async (req: Request, res: Response): P
   } catch (error: any) {
     const statusCode = error instanceof AppError ? error.status : (error.status || 500);
     res.json(new AppResponse(error.message || 'Failed to validate coupon', {}, statusCode));
+  }
+};
+
+/**
+ * PUT /api/bookings/:id/items/:itemId/service-staffs
+ * Assign or update stylists (and optional date/timeSlot) for each service in a package booking item
+ */
+export const updatePackageItemServiceStaffs = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const bookingId = String(req.params.id);
+    const itemId = String(req.params.itemId);
+    const { assignments } = req.body;
+
+    if (!Array.isArray(assignments)) {
+      throw new AppError('Assignments must be an array', 400);
+    }
+
+    const booking = await prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        items: {
+          include: {
+            package: {
+              include: {
+                services: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!booking) {
+      throw new AppError('Booking not found', 404);
+    }
+
+    const roles = (req.user?.roles || []).map((r: any) => r.role);
+    const isAdmin = roles.includes('ADMIN');
+    const isSuperAdmin = roles.includes('SUPER_ADMIN');
+
+    if (isAdmin && !isSuperAdmin) {
+      const userSaloonId = (req.user as any)?.saloonId;
+      if (userSaloonId && booking.saloonId && booking.saloonId !== userSaloonId) {
+        throw new AppError('You do not have permission to modify bookings for this saloon', 403);
+      }
+    }
+
+    if (booking.status === BookingStatus.CANCELLED || booking.status === BookingStatus.DUMMY_BOOKING) {
+      throw new AppError(`Cannot assign stylists for a ${booking.status} booking`, 400);
+    }
+
+    const bookingItem = booking.items.find((it) => it.id === itemId);
+    if (!bookingItem) {
+      throw new AppError('Booking item not found', 404);
+    }
+
+    if (!bookingItem.packageId || !bookingItem.package) {
+      throw new AppError('Per-service stylist assignment is only supported for package booking items', 400);
+    }
+
+    const packageServices = bookingItem.package.services || [];
+    const packageServiceMap = new Map(packageServices.map((s) => [s.id, s]));
+
+    const normalizedAssignments: Array<{
+      serviceId: string;
+      staffId: string | null;
+      date: string;
+      timeSlot: string;
+    }> = [];
+
+    const seenServiceIds = new Set<string>();
+
+    for (let i = 0; i < assignments.length; i++) {
+      const entry = assignments[i];
+      const serviceId = typeof entry?.serviceId === 'string' ? entry.serviceId.trim() : '';
+      if (!serviceId || !packageServiceMap.has(serviceId)) {
+        throw new AppError(`Invalid serviceId in assignment #${i + 1} for this package`, 400);
+      }
+      if (seenServiceIds.has(serviceId)) {
+        throw new AppError(`Duplicate assignment for serviceId "${serviceId}"`, 400);
+      }
+      seenServiceIds.add(serviceId);
+
+      const staffId =
+        typeof entry?.staffId === 'string' && entry.staffId.trim() ? entry.staffId.trim() : null;
+      const dateStr =
+        typeof entry?.date === 'string' && entry.date.trim()
+          ? entry.date.trim()
+          : bookingItem.date || '';
+      const timeSlotStr =
+        typeof entry?.timeSlot === 'string' && entry.timeSlot.trim()
+          ? entry.timeSlot.trim()
+          : bookingItem.timeSlot || '';
+
+      if (staffId) {
+        const staff = await prisma.staff.findUnique({ where: { id: staffId } });
+        if (!staff) {
+          throw new AppError(`Selected stylist not found for assignment #${i + 1}`, 404);
+        }
+        if (booking.saloonId && staff.saloonId !== booking.saloonId) {
+          throw new AppError(`Stylist "${staff.name}" does not belong to this booking's saloon`, 400);
+        }
+      }
+
+      normalizedAssignments.push({
+        serviceId,
+        staffId,
+        date: dateStr,
+        timeSlot: timeSlotStr,
+      });
+    }
+
+    // Validate slot availability & intra-package overlaps for non-completed bookings
+    if (booking.status !== BookingStatus.COMPLETED) {
+      const occupiedByStaffDate = new Map<string, Set<string>>();
+
+      for (const assignment of normalizedAssignments) {
+        if (!assignment.staffId || !assignment.date || !assignment.timeSlot) continue;
+
+        const service = packageServiceMap.get(assignment.serviceId);
+        const duration = service?.duration || 30;
+        const dateKey = extractDateMatchKey(assignment.date);
+        const mapKey = `${assignment.staffId}::${dateKey}`;
+        const requiredSlots = getTimeSlotsForDuration(assignment.timeSlot, duration);
+
+        const existingSet = occupiedByStaffDate.get(mapKey) || new Set<string>();
+        for (const reqSlot of requiredSlots) {
+          if (existingSet.has(reqSlot)) {
+            throw new AppError(
+              `Stylist has overlapping time slot "${reqSlot}" across services in this package on ${dateKey}.`,
+              400
+            );
+          }
+        }
+
+        const availability = await isStaffSlotAvailable(
+          assignment.staffId,
+          assignment.date,
+          assignment.timeSlot,
+          duration,
+          booking.id
+        );
+        if (!availability.available) {
+          throw new AppError(availability.reason || 'Selected stylist is not available at this time slot.', 400);
+        }
+
+        for (const reqSlot of requiredSlots) {
+          existingSet.add(reqSlot);
+        }
+        occupiedByStaffDate.set(mapKey, existingSet);
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.bookingItemServiceStaff.deleteMany({
+        where: { bookingItemId: bookingItem.id },
+      });
+
+      const toInsert = normalizedAssignments.filter(
+        (a) => a.staffId !== null || a.date !== (bookingItem.date || '') || a.timeSlot !== (bookingItem.timeSlot || '')
+      );
+
+      if (toInsert.length > 0) {
+        await tx.bookingItemServiceStaff.createMany({
+          data: toInsert.map((a) => ({
+            bookingItemId: bookingItem.id,
+            serviceId: a.serviceId,
+            staffId: a.staffId,
+            date: a.date,
+            timeSlot: a.timeSlot,
+          })),
+        });
+      }
+    });
+
+    const updatedBooking = await prisma.booking.findUnique({
+      where: { id: booking.id },
+      include: {
+        customer: true,
+        saloon: true,
+        payment: true,
+        invoice: true,
+        items: {
+          include: {
+            service: true,
+            package: {
+              include: {
+                services: true,
+              },
+            },
+            staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
+          },
+        },
+        reviews: {
+          include: {
+            staff: {
+              select: {
+                id: true,
+                name: true,
+                image: true,
+              },
+            },
+            service: {
+              select: {
+                id: true,
+                name: true,
+                primaryImage: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    res.json(new AppResponse('Package service stylists updated successfully', updatedBooking ?? undefined));
+  } catch (error: any) {
+    const statusCode = error instanceof AppError ? error.status : (error.status || 500);
+    res.json(new AppResponse(error.message || 'Failed to update package service stylists', {}, statusCode));
   }
 };
 
