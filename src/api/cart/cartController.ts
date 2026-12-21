@@ -15,6 +15,7 @@ import { getCustomerMembershipSummary } from '../membership/membershipService';
 import { rewardCoinService } from '../rewards/rewardCoinService';
 import { rewardSettingService } from '../rewards/rewardSettingService';
 import { referralService } from '../rewards/referralService';
+import { evaluateTargetedOfferEligibility } from '../booking/bookingService';
 
 /**
  * Helper to get the original standard price of a cart item
@@ -89,6 +90,12 @@ async function calculateCartSummary(cart: any, customerId?: string) {
         customers: {
           select: { id: true },
         },
+        services: {
+          select: { id: true },
+        },
+        packages: {
+          select: { id: true },
+        },
       },
     });
 
@@ -124,14 +131,26 @@ async function calculateCartSummary(cart: any, customerId?: string) {
           discount = 0;
           couponError = 'This coupon is valid only for your first service.';
         } else {
+          const { hasEligibleItem, eligibleSubtotal } = evaluateTargetedOfferEligibility(
+            offer,
+            items.map((item: any) => ({
+              serviceId: item.serviceId || item.service?.id || null,
+              packageId: item.packageId || item.package?.id || null,
+              price: getItemDiscountedPrice(item),
+            })),
+            discountedSubtotal
+          );
           couponMinCartValue = offer.minCartValue || 0;
-          if (offer.minCartValue && offer.minCartValue > 0 && discountedSubtotal < offer.minCartValue) {
+          if (!hasEligibleItem) {
+            discount = 0;
+            couponError = 'This coupon code is not valid for the selected services or packages.';
+          } else if (offer.minCartValue && offer.minCartValue > 0 && discountedSubtotal < offer.minCartValue) {
             discount = 0;
             couponError = `Minimum cart value of ₹${offer.minCartValue} is required to apply coupon ${offer.couponCode}.`;
           } else if (offer.discountType === 'PERCENTAGE') {
-            discount = (discountedSubtotal * offer.discountValue) / 100;
+            discount = Math.min((eligibleSubtotal * offer.discountValue) / 100, eligibleSubtotal);
           } else if (offer.discountType === 'FIXED') {
-            discount = offer.discountValue;
+            discount = Math.min(offer.discountValue, eligibleSubtotal);
           }
         }
       }
@@ -602,6 +621,12 @@ export const applyCoupon = async (req: Request, res: Response): Promise<void> =>
           customers: {
             select: { id: true },
           },
+          services: {
+            select: { id: true },
+          },
+          packages: {
+            select: { id: true },
+          },
         },
       });
 
@@ -673,6 +698,19 @@ export const applyCoupon = async (req: Request, res: Response): Promise<void> =>
             `Minimum cart value of ₹${offer.minCartValue} is required to apply this coupon code.`,
             400
           );
+        }
+
+        const { hasEligibleItem } = evaluateTargetedOfferEligibility(
+          offer,
+          cart.items.map((item: any) => ({
+            serviceId: item.serviceId || item.service?.id || null,
+            packageId: item.packageId || item.package?.id || null,
+            price: getItemDiscountedPrice(item),
+          })),
+          currentSubtotal
+        );
+        if (!hasEligibleItem) {
+          throw new AppError('This coupon code is not valid for the selected services or packages.', 400);
         }
       }
     }
