@@ -7,6 +7,7 @@ import {
   extractDateMatchKey,
   normalizeTimeSlot,
   isStaffSlotAvailable,
+  isServiceSlotAvailable,
   isSlotInPast,
   getItemDuration,
   doSlotRangesOverlap,
@@ -404,6 +405,16 @@ export const addToCart = async (req: Request, res: Response): Promise<void> => {
       if (!slotCheck.available) {
         throw new AppError(
           slotCheck.reason || 'This time slot is not available for this stylist. Please choose another time slot.',
+          400
+        );
+      }
+    }
+
+    if (serviceId && date && timeSlot) {
+      const serviceCheck = await isServiceSlotAvailable(serviceId, date, timeSlot, itemDuration);
+      if (!serviceCheck.available) {
+        throw new AppError(
+          serviceCheck.reason || 'This time slot is blocked for this service. Please choose another time slot.',
           400
         );
       }

@@ -884,10 +884,31 @@ export async function isStaffSlotAvailable(
       package: {
         select: {
           services: {
-            select: { duration: true },
+            select: { id: true, duration: true },
           },
         },
       },
+      serviceAssignments: {
+        select: { serviceId: true },
+      },
+    },
+  });
+
+  const existingServiceAssignments = await prismaClient.bookingItemServiceStaff.findMany({
+    where: {
+      staffId,
+      bookingItem: {
+        booking: {
+          status: { in: ['CONFIRMED', 'DUMMY_BOOKING'] },
+          ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
+        },
+      },
+    },
+    select: {
+      date: true,
+      timeSlot: true,
+      service: { select: { duration: true } },
+      bookingItem: { select: { date: true, timeSlot: true } },
     },
   });
 
@@ -895,13 +916,108 @@ export async function isStaffSlotAvailable(
 
   for (const item of existingBookings) {
     if (extractDateMatchKey(item.date || '') === targetDateKey && item.timeSlot) {
-      const bookedDuration = getItemDuration(item);
+      let bookedDuration: number | null = null;
+      if (item.package?.services && item.serviceAssignments && item.serviceAssignments.length > 0) {
+        const assignedServiceIds = new Set(item.serviceAssignments.map((a: any) => a.serviceId));
+        const unassignedServices = item.package.services.filter((s: any) => !assignedServiceIds.has(s.id));
+        if (unassignedServices.length === 0) {
+          continue;
+        }
+        bookedDuration = unassignedServices.reduce((sum: number, s: any) => sum + (s.duration || 0), 0) || 30;
+      } else {
+        bookedDuration = getItemDuration(item);
+      }
       const bookedSlots = getTimeSlotsForDuration(item.timeSlot, bookedDuration);
       for (const bSlot of bookedSlots) {
         if (requiredSet.has(bSlot)) {
           return {
             available: false,
             reason: `The time slot "${bSlot}" is already booked for ${staff.name}. Please choose another time slot.`,
+          };
+        }
+      }
+    }
+  }
+
+  for (const assignment of existingServiceAssignments) {
+    const effectiveDate = assignment.date || assignment.bookingItem?.date || '';
+    const effectiveTimeSlot = assignment.timeSlot || assignment.bookingItem?.timeSlot || '';
+    if (extractDateMatchKey(effectiveDate) === targetDateKey && effectiveTimeSlot) {
+      const bookedSlots = getTimeSlotsForDuration(effectiveTimeSlot, assignment.service?.duration || 30);
+      for (const bSlot of bookedSlots) {
+        if (requiredSet.has(bSlot)) {
+          return {
+            available: false,
+            reason: `The time slot "${bSlot}" is already booked for ${staff.name}. Please choose another time slot.`,
+          };
+        }
+      }
+    }
+  }
+
+  return { available: true };
+}
+
+/**
+ * Checks if a service is blocked by a DUMMY_BOOKING on a given date and time slot (taking duration into account).
+ * Note: Only DUMMY_BOOKING blocks an entire service; regular CONFIRMED bookings only block the assigned stylist.
+ */
+export async function isServiceSlotAvailable(
+  serviceId: string,
+  dateStr: string,
+  timeSlotStr: string,
+  durationMinutes?: number | null,
+  excludeBookingId?: string,
+  prismaClient: any = prisma
+): Promise<{ available: boolean; reason?: string }> {
+  if (!serviceId || !dateStr || !timeSlotStr) {
+    return { available: true };
+  }
+
+  if (isSlotInPast(dateStr, timeSlotStr)) {
+    return {
+      available: false,
+      reason: 'Cannot book a past date or time slot. Please choose an upcoming time slot.',
+    };
+  }
+
+  const targetDateKey = extractDateMatchKey(dateStr);
+  const requiredSlots = getTimeSlotsForDuration(timeSlotStr, durationMinutes);
+  const requiredSet = new Set(requiredSlots);
+
+  const service = await prismaClient.service.findUnique({
+    where: { id: serviceId },
+    select: { id: true, name: true, isActive: true, duration: true },
+  });
+
+  if (!service) {
+    return { available: false, reason: 'Service not found.' };
+  }
+
+  const dummyItems = await prismaClient.bookingItem.findMany({
+    where: {
+      serviceId,
+      booking: {
+        status: 'DUMMY_BOOKING',
+        ...(excludeBookingId ? { id: { not: excludeBookingId } } : {}),
+      },
+    },
+    select: {
+      date: true,
+      timeSlot: true,
+      service: { select: { duration: true } },
+    },
+  });
+
+  for (const item of dummyItems) {
+    if (extractDateMatchKey(item.date || '') === targetDateKey && item.timeSlot) {
+      // Each DUMMY_BOOKING item represents a single 30-minute blocked slot
+      const bookedSlots = getTimeSlotsForDuration(item.timeSlot, SECTION_DURATION_MINUTES);
+      for (const bSlot of bookedSlots) {
+        if (requiredSet.has(bSlot)) {
+          return {
+            available: false,
+            reason: `The time slot "${bSlot}" is blocked for ${service.name}. Please choose another time slot.`,
           };
         }
       }
@@ -959,20 +1075,75 @@ export const getStaffBookedSlots = async (req: Request, res: Response): Promise<
           select: {
             services: {
               select: {
+                id: true,
                 duration: true,
               },
             },
           },
         },
+        serviceAssignments: {
+          select: {
+            serviceId: true,
+          },
+        },
       },
     });
 
-    const allBooked = bookingItems.map((b) => ({
-      date: b.date || '',
-      timeSlot: b.timeSlot || '',
-      duration: getItemDuration(b),
-      source: 'booking',
-    }));
+    const serviceAssignments = await prisma.bookingItemServiceStaff.findMany({
+      where: {
+        staffId: id,
+        bookingItem: {
+          booking: {
+            status: { in: ['CONFIRMED', 'DUMMY_BOOKING'] },
+          },
+        },
+      },
+      select: {
+        date: true,
+        timeSlot: true,
+        service: {
+          select: { duration: true },
+        },
+        bookingItem: {
+          select: { date: true, timeSlot: true },
+        },
+      },
+    });
+
+    const allBooked: Array<{ date: string; timeSlot: string; duration: number; source: string }> = [];
+
+    for (const b of bookingItems) {
+      if (b.package?.services && b.serviceAssignments && b.serviceAssignments.length > 0) {
+        const assignedServiceIds = new Set(b.serviceAssignments.map((a) => a.serviceId));
+        const unassignedServices = b.package.services.filter((s) => !assignedServiceIds.has(s.id));
+        if (unassignedServices.length === 0) {
+          continue;
+        }
+        const remainingDuration = unassignedServices.reduce((sum, s) => sum + (s.duration || 0), 0) || 30;
+        allBooked.push({
+          date: b.date || '',
+          timeSlot: b.timeSlot || '',
+          duration: remainingDuration,
+          source: 'booking',
+        });
+      } else {
+        allBooked.push({
+          date: b.date || '',
+          timeSlot: b.timeSlot || '',
+          duration: getItemDuration(b),
+          source: 'booking',
+        });
+      }
+    }
+
+    for (const assignment of serviceAssignments) {
+      allBooked.push({
+        date: assignment.date || assignment.bookingItem?.date || '',
+        timeSlot: assignment.timeSlot || assignment.bookingItem?.timeSlot || '',
+        duration: assignment.service?.duration || 30,
+        source: 'packageService',
+      });
+    }
 
     const targetDateKey = date ? extractDateMatchKey(String(date)) : null;
 
@@ -1018,6 +1189,36 @@ export const getStaffBookedSlots = async (req: Request, res: Response): Promise<
               const norm = normalizeTimeSlot(bSlot);
               if (norm && !blockedSlotsForDate.includes(norm)) {
                 blockedSlotsForDate.push(norm);
+              }
+            }
+          }
+        }
+      }
+
+      // 2b. If serviceId is provided, also block slots held by service-level DUMMY_BOOKING records
+      if (serviceId) {
+        const serviceDummyItems = await prisma.bookingItem.findMany({
+          where: {
+            serviceId: String(serviceId),
+            booking: { status: 'DUMMY_BOOKING' },
+          },
+          select: {
+            date: true,
+            timeSlot: true,
+            service: { select: { duration: true } },
+          },
+        });
+
+        for (const item of serviceDummyItems) {
+          if (!targetDateKey || extractDateMatchKey(item.date || '') === targetDateKey) {
+            if (item.timeSlot) {
+              // Each DUMMY_BOOKING item represents a single 30-minute blocked slot
+              const bookedSlots = getTimeSlotsForDuration(item.timeSlot, SECTION_DURATION_MINUTES);
+              for (const bSlot of bookedSlots) {
+                const norm = normalizeTimeSlot(bSlot);
+                if (norm && !blockedSlotsForDate.includes(norm)) {
+                  blockedSlotsForDate.push(norm);
+                }
               }
             }
           }

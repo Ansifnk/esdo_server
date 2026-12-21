@@ -10,6 +10,7 @@ import {
   extractDateMatchKey,
   normalizeTimeSlot,
   isStaffSlotAvailable,
+  isServiceSlotAvailable,
   isSlotInPast,
   getItemDuration,
   doSlotRangesOverlap,
@@ -475,6 +476,17 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
           );
         }
       }
+
+      if (itemA.serviceId && itemA.date && itemA.timeSlot) {
+        const serviceCheck = await isServiceSlotAvailable(itemA.serviceId, itemA.date, itemA.timeSlot, durationA);
+        if (!serviceCheck.available) {
+          throw new AppError(
+            serviceCheck.reason ||
+              `The slot "${itemA.timeSlot}" on "${itemA.date}" is blocked for this service. Please choose another slot before checking out.`,
+            400
+          );
+        }
+      }
     }
 
     const { subtotal, couponDiscount } = await getCartTotalAndDiscount(cart);
@@ -735,6 +747,17 @@ export const payWithMembership = async (req: Request, res: Response): Promise<vo
           throw new AppError(
             slotCheck.reason ||
               `The slot "${itemA.timeSlot}" on "${itemA.date}" is no longer available. Please choose another slot before checking out.`,
+            400
+          );
+        }
+      }
+
+      if (itemA.serviceId && itemA.date && itemA.timeSlot) {
+        const serviceCheck = await isServiceSlotAvailable(itemA.serviceId, itemA.date, itemA.timeSlot, durationA);
+        if (!serviceCheck.available) {
+          throw new AppError(
+            serviceCheck.reason ||
+              `The slot "${itemA.timeSlot}" on "${itemA.date}" is blocked for this service. Please choose another slot before checking out.`,
             400
           );
         }

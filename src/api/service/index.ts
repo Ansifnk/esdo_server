@@ -4,6 +4,7 @@ import {
   getServices,
   getServiceById,
   getServiceReviews,
+  getServiceBookedSlots,
   updateService,
   deleteService,
 } from './controller';
@@ -18,6 +19,7 @@ router.get('/discovery', optionalAuthenticate, getDiscoveryServices);
 router.get('/', optionalAuthenticate, getServices);
 router.get('/:id', optionalAuthenticate, getServiceById);
 router.get('/:id/reviews', getServiceReviews);
+router.get('/:id/booked-slots', optionalAuthenticate, getServiceBookedSlots);
 
 // Protected routes (Admin / Super Admin only)
 router.post('/', authenticate, hasAuth({ anyRole: [Role.SUPER_ADMIN, Role.ADMIN] }), createService);

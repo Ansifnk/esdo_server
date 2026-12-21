@@ -5,6 +5,14 @@ import AppResponse from '../../models/AppResponse';
 import AppError from '../../models/AppError';
 import { Role, ServiceGender } from '../../generated/prisma/enums';
 import { getPagination, getPaginationMeta } from '../../utils/pagination';
+import {
+  ALL_STANDARD_TIME_SLOTS,
+  SECTION_DURATION_MINUTES,
+  extractDateMatchKey,
+  getTimeSlotsForDuration,
+  isSlotInPast,
+  normalizeTimeSlot,
+} from '../staff/controller';
 
 export const createService = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -595,6 +603,102 @@ export const getServiceReviews = async (req: Request, res: Response): Promise<vo
   } catch (error: any) {
     const status = error instanceof AppError ? error.status : 500;
     res.json(new AppResponse(error.message || 'Failed to fetch reviews', [], status));
+  }
+};
+
+/**
+ * GET /api/services/:id/booked-slots?date=...&duration=...
+ * Returns unavailable / dummy-blocked slots for a specific service on a date.
+ */
+export const getServiceBookedSlots = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = req.params.id as string;
+    const { date, duration } = req.query;
+
+    const service = await prisma.service.findUnique({
+      where: { id },
+      select: { id: true, name: true, isActive: true, duration: true },
+    });
+
+    const roles = (req.user?.roles || []).map((r: any) => r.role);
+    const isAdmin = roles.includes(Role.ADMIN) || roles.includes(Role.SUPER_ADMIN);
+
+    if (!service || (!service.isActive && !isAdmin)) {
+      res.json(new AppResponse('Service not found or is currently unavailable', {}, 404));
+      return;
+    }
+
+    const dummyItems = await prisma.bookingItem.findMany({
+      where: {
+        serviceId: id,
+        booking: {
+          status: 'DUMMY_BOOKING',
+        },
+      },
+      select: {
+        date: true,
+        timeSlot: true,
+      },
+    });
+
+    const targetDateKey = date ? extractDateMatchKey(String(date)) : null;
+    const blockedSlotsForDate: string[] = [];
+
+    // 1. Block slots held by service-level DUMMY_BOOKING records
+    for (const item of dummyItems) {
+      if (!targetDateKey || extractDateMatchKey(item.date || '') === targetDateKey) {
+        if (item.timeSlot) {
+          const bookedSlots = getTimeSlotsForDuration(item.timeSlot, SECTION_DURATION_MINUTES);
+          for (const bSlot of bookedSlots) {
+            const norm = normalizeTimeSlot(bSlot);
+            if (norm && !blockedSlotsForDate.includes(norm)) {
+              blockedSlotsForDate.push(norm);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Block any time slots that have already passed
+    if (targetDateKey) {
+      for (const slot of ALL_STANDARD_TIME_SLOTS) {
+        if (isSlotInPast(date ? String(date) : '', slot)) {
+          const norm = normalizeTimeSlot(slot);
+          if (norm && !blockedSlotsForDate.includes(norm)) {
+            blockedSlotsForDate.push(norm);
+          }
+        }
+      }
+    }
+
+    // 3. If duration is provided (> 30 mins), block candidate start slots that cannot accommodate it
+    const requestedDuration = duration ? Number(duration) : 0;
+    if (requestedDuration > 30) {
+      const standardSlotsNorm = ALL_STANDARD_TIME_SLOTS.map(normalizeTimeSlot);
+      for (const slot of ALL_STANDARD_TIME_SLOTS) {
+        const norm = normalizeTimeSlot(slot);
+        if (!blockedSlotsForDate.includes(norm)) {
+          const candidateSlots = getTimeSlotsForDuration(slot, requestedDuration);
+          const cannotFit = candidateSlots.some(
+            (reqSlot) => blockedSlotsForDate.includes(reqSlot) || !standardSlotsNorm.includes(reqSlot)
+          );
+          if (cannotFit) {
+            blockedSlotsForDate.push(norm);
+          }
+        }
+      }
+    }
+
+    res.json(
+      new AppResponse('Service booked slots retrieved successfully', {
+        serviceId: id,
+        serviceName: service.name,
+        date: date || null,
+        blockedSlots: blockedSlotsForDate,
+      }, 200)
+    );
+  } catch (error: any) {
+    res.json(new AppResponse(error.message || 'Internal Server Error', {}, 500));
   }
 };
 

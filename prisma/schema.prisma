@@ -165,34 +165,35 @@ model StaffLanguage {
 }
 
 model Staff {
-  id              String            @id @default(uuid())
-  orderNo         Int               @default(0)
-  name            String
-  phone           String            @default("")
-  languages       String[]          @default([])
-  image           String            @default("")
-  isActive        Boolean           @default(true)
-  type            StaffType         @default(STYLIST)
-  serviceGender   ServiceGender?
-  stylistCategory StylistCategory?
-  joiningDate     String            @default("")
-  experience      Float?            @default(0)
-  happyClients    Int?              @default(0)
-  satisfaction    Float?            @default(0)
-  saloonId        String
-  saloon          Saloon            @relation(fields: [saloonId], references: [id], onDelete: Cascade)
-  categories      Category[]
-  subCategories   SubCategory[]
-  slots           StaffSlot[]
-  services        Service[]
-  attendances     StaffAttendance[]
-  cartItems       CartItem[]
-  bookingItems    BookingItem[]
-  reviews         Review[]
-  avgRating       Float             @default(0)
-  ratingCount     Int               @default(0)
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
+  id                 String                    @id @default(uuid())
+  orderNo            Int                       @default(0)
+  name               String
+  phone              String                    @default("")
+  languages          String[]                  @default([])
+  image              String                    @default("")
+  isActive           Boolean                   @default(true)
+  type               StaffType                 @default(STYLIST)
+  serviceGender      ServiceGender?
+  stylistCategory    StylistCategory?
+  joiningDate        String                    @default("")
+  experience         Float?                    @default(0)
+  happyClients       Int?                      @default(0)
+  satisfaction       Float?                    @default(0)
+  saloonId           String
+  saloon             Saloon                    @relation(fields: [saloonId], references: [id], onDelete: Cascade)
+  categories         Category[]
+  subCategories      SubCategory[]
+  slots              StaffSlot[]
+  services           Service[]
+  attendances        StaffAttendance[]
+  cartItems          CartItem[]
+  bookingItems       BookingItem[]
+  serviceAssignments BookingItemServiceStaff[]
+  reviews            Review[]
+  avgRating          Float                     @default(0)
+  ratingCount        Int                       @default(0)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
 }
 
 model StaffSlot {
@@ -216,38 +217,39 @@ enum ServiceGender {
 }
 
 model Service {
-  id               String        @id @default(uuid())
-  orderNo          Int           @default(0)
-  sacCode          String
-  name             String
-  shortDescription String        @default("")
-  nickName         String        @default("")
-  description      String
-  price            Float
-  discountPrice    Float
-  serviceGender    ServiceGender @default(UNI)
-  primaryImage     String        @default("")
-  images           String[]      @default([])
-  afterCareMessage String        @default("")
-  duration         Int           @default(0)
-  saloonId         String
-  saloon           Saloon        @relation(fields: [saloonId], references: [id], onDelete: Cascade)
-  categories       Category[]
-  subCategories    SubCategory[]
-  stylists         Staff[]
-  relatedServices  Service[]     @relation("ServiceToService")
-  relatedTo        Service[]     @relation("ServiceToService")
-  packages         Package[]
-  offers           Offer[]
-  cartItems        CartItem[]
-  bookingItems     BookingItem[]
-  reviews          Review[]
-  avgRating        Float         @default(0)
-  ratingCount      Int           @default(0)
-  tags             String[]      @default([])
-  isActive         Boolean       @default(true)
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  id                 String                    @id @default(uuid())
+  orderNo            Int                       @default(0)
+  sacCode            String
+  name               String
+  shortDescription   String                    @default("")
+  nickName           String                    @default("")
+  description        String
+  price              Float
+  discountPrice      Float
+  serviceGender      ServiceGender             @default(UNI)
+  primaryImage       String                    @default("")
+  images             String[]                  @default([])
+  afterCareMessage   String                    @default("")
+  duration           Int                       @default(0)
+  saloonId           String
+  saloon             Saloon                    @relation(fields: [saloonId], references: [id], onDelete: Cascade)
+  categories         Category[]
+  subCategories      SubCategory[]
+  stylists           Staff[]
+  relatedServices    Service[]                 @relation("ServiceToService")
+  relatedTo          Service[]                 @relation("ServiceToService")
+  packages           Package[]
+  offers             Offer[]
+  cartItems          CartItem[]
+  bookingItems       BookingItem[]
+  serviceAssignments BookingItemServiceStaff[]
+  reviews            Review[]
+  avgRating          Float                     @default(0)
+  ratingCount        Int                       @default(0)
+  tags               String[]                  @default([])
+  isActive           Boolean                   @default(true)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
 
   @@index([isActive, serviceGender, orderNo])
   @@index([saloonId, isActive, serviceGender])
@@ -306,30 +308,30 @@ enum BannerPlacement {
 }
 
 model Offer {
-  id                String          @id @default(uuid())
-  name              String
-  description       String          @default("")
-  type              OfferType
-  placement         BannerPlacement @default(HERO)
-  gender            ServiceGender   @default(UNI)
-  bannerImage       String          @default("")
-  mobileBannerImage String?         @default("")
-  linkUrl           String?         @default("")
+  id                  String          @id @default(uuid())
+  name                String
+  description         String          @default("")
+  type                OfferType
+  placement           BannerPlacement @default(HERO)
+  gender              ServiceGender   @default(UNI)
+  bannerImage         String          @default("")
+  mobileBannerImage   String?         @default("")
+  linkUrl             String?         @default("")
   couponCode          String          @default("")
   discountType        DiscountType    @default(PERCENTAGE)
   discountValue       Float           @default(0)
   minCartValue        Float?          @default(0)
   onlyForFirstService Boolean         @default(false)
   isActive            Boolean         @default(true)
-  startDate         DateTime?
-  endDate           DateTime?
-  saloonId          String?
-  saloon            Saloon?         @relation(fields: [saloonId], references: [id], onDelete: Cascade)
-  services          Service[]
-  packages          Package[]
-  customers         Customer[]
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
+  startDate           DateTime?
+  endDate             DateTime?
+  saloonId            String?
+  saloon              Saloon?         @relation(fields: [saloonId], references: [id], onDelete: Cascade)
+  services            Service[]
+  packages            Package[]
+  customers           Customer[]
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
 }
 
 enum AttendanceStatus {
@@ -459,20 +461,38 @@ model Booking {
 }
 
 model BookingItem {
-  id        String   @id @default(uuid())
-  bookingId String
-  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
-  serviceId String?
-  service   Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
-  packageId String?
-  package   Package? @relation(fields: [packageId], references: [id], onDelete: SetNull)
-  staffId   String?
-  staff     Staff?   @relation(fields: [staffId], references: [id], onDelete: SetNull)
-  date      String?  @default("")
-  timeSlot  String?  @default("")
-  price     Float    @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                 String                    @id @default(uuid())
+  bookingId          String
+  booking            Booking                   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  serviceId          String?
+  service            Service?                  @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  packageId          String?
+  package            Package?                  @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  staffId            String?
+  staff              Staff?                    @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  date               String?                   @default("")
+  timeSlot           String?                   @default("")
+  price              Float                     @default(0)
+  serviceAssignments BookingItemServiceStaff[]
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+}
+
+model BookingItemServiceStaff {
+  id            String      @id @default(uuid())
+  bookingItemId String
+  bookingItem   BookingItem @relation(fields: [bookingItemId], references: [id], onDelete: Cascade)
+  serviceId     String
+  service       Service     @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  staffId       String?
+  staff         Staff?      @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  date          String?     @default("")
+  timeSlot      String?     @default("")
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([bookingItemId, serviceId])
+  @@index([staffId])
 }
 
 model Payment {
@@ -575,11 +595,11 @@ model Membership {
 
 model MembershipPlan {
   id             String   @id @default(uuid())
-  name           String   // e.g. "Gold VIP Club"
+  name           String // e.g. "Gold VIP Club"
   tagline        String?  @default("") // e.g. "Most Popular"
   description    String?  @default("")
-  amount         Float    // Price paid by customer (e.g. 5000)
-  benefitValue   Float    // Total credits given (e.g. 6500)
+  amount         Float // Price paid by customer (e.g. 5000)
+  benefitValue   Float // Total credits given (e.g. 6500)
   validityMonths Int      @default(12) // Validity duration in months (0 = lifetime)
   features       String[] @default([]) // Bullet points of perks
   isPopular      Boolean  @default(false)
