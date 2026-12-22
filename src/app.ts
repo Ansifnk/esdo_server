@@ -23,6 +23,7 @@ import reviewRouter from './api/review';
 import invoiceRouter from './api/invoice';
 import membershipRouter from './api/membership';
 import rewardsRouter from './api/rewards';
+import reportsRouter from './api/reports';
 import { processExpiredCoins } from './api/rewards/cronExpiry';
 import { responseMiddleware } from './middlewares/response';
 import { Role } from './generated/prisma/enums';
@@ -73,6 +74,7 @@ app.use('/api/attendance', attendanceRouter);
 app.use('/api/reviews', reviewRouter);
 app.use('/api/memberships', membershipRouter);
 app.use('/api/rewards', rewardsRouter);
+app.use('/api/reports', reportsRouter);
 
 //Todo: move this to onethor file
 // Daily automated coin expiration check (runs on startup and every 24 hours)
