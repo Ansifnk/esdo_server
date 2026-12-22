@@ -12,6 +12,11 @@ import { referralService } from '../rewards/referralService';
 import { isStaffSlotAvailable, isServiceSlotAvailable, getTimeSlotsForDuration, normalizeTimeSlot, extractDateMatchKey, doSlotRangesOverlap, timeSlotToMinutes, SECTION_DURATION_MINUTES } from '../staff/controller';
 import { sendBookingDetailsSms, sendServiceAfterCareSms } from '../../utils/smsUtils';
 import { validateAndCalculateCouponDiscount } from './bookingService';
+import {
+  autoAssignPackageServices,
+  recordInMemoryReservation,
+  Reservation,
+} from './packageAssignment';
 
 /**
  * GET /api/bookings (Customer)
@@ -268,12 +273,12 @@ export const getAdminBookings = async (req: Request, res: Response): Promise<voi
                 },
               },
               staff: true,
-            serviceAssignments: {
-              include: {
-                service: true,
-                staff: true,
+              serviceAssignments: {
+                include: {
+                  service: true,
+                  staff: true,
+                },
               },
-            },
             },
           },
           reviews: {
@@ -588,12 +593,12 @@ export const updateBookingStatus = async (req: Request, res: Response): Promise<
                 },
               },
               staff: true,
-            serviceAssignments: {
-              include: {
-                service: true,
-                staff: true,
+              serviceAssignments: {
+                include: {
+                  service: true,
+                  staff: true,
+                },
               },
-            },
             },
           },
         },
@@ -1118,12 +1123,12 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
               service: true,
               package: { include: { services: true } },
               staff: true,
-            serviceAssignments: {
-              include: {
-                service: true,
-                staff: true,
+              serviceAssignments: {
+                include: {
+                  service: true,
+                  staff: true,
+                },
               },
-            },
             },
           },
         },
@@ -1189,6 +1194,64 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
         }
       }
 
+      // Build booking items and auto-assign stylists for package items
+      const inMemoryReservations: Reservation[] = [];
+      for (const item of processedItems) {
+        if (!item.packageId && item.staffId && item.date && item.timeSlot) {
+          recordInMemoryReservation(
+            inMemoryReservations,
+            item.staffId,
+            item.date,
+            item.timeSlot,
+            item.duration
+          );
+        }
+      }
+
+      const bookingItemsCreateData: any[] = [];
+      for (const item of processedItems) {
+        if (item.packageId && !isDummy && status !== BookingStatus.COMPLETED) {
+          const assignedServices = await autoAssignPackageServices({
+            tx,
+            packageId: item.packageId,
+            saloonId: targetSaloonId,
+            date: item.date,
+            initialTimeSlot: item.timeSlot,
+            inMemoryReservations,
+          });
+
+          bookingItemsCreateData.push({
+            serviceId: item.serviceId,
+            packageId: item.packageId,
+            staffId: item.staffId,
+            date: item.date,
+            timeSlot: item.timeSlot,
+            price: item.price,
+            ...(assignedServices.length > 0
+              ? {
+                serviceAssignments: {
+                  create: assignedServices.map((a) => ({
+                    serviceId: a.serviceId,
+                    staffId: a.staffId,
+                    date: a.date,
+                    timeSlot: a.timeSlot,
+                  })),
+                },
+              }
+              : {}),
+          });
+        } else {
+          bookingItemsCreateData.push({
+            serviceId: item.serviceId,
+            packageId: item.packageId,
+            staffId: item.staffId,
+            date: item.date,
+            timeSlot: item.timeSlot,
+            price: item.price,
+          });
+        }
+      }
+
       const booking = await tx.booking.create({
         data: {
           bookingNumber,
@@ -1207,14 +1270,7 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
           totalAmount,
           couponCode: finalCouponCode,
           items: {
-            create: processedItems.map((item) => ({
-              serviceId: item.serviceId,
-              packageId: item.packageId,
-              staffId: item.staffId,
-              date: item.date,
-              timeSlot: item.timeSlot,
-              price: item.price,
-            })),
+            create: bookingItemsCreateData,
           },
         },
         include: {
@@ -1229,12 +1285,12 @@ export const createAdminBooking = async (req: Request, res: Response): Promise<v
                 },
               },
               staff: true,
-            serviceAssignments: {
-              include: {
-                service: true,
-                staff: true,
+              serviceAssignments: {
+                include: {
+                  service: true,
+                  staff: true,
+                },
               },
-            },
             },
           },
         },
@@ -1329,10 +1385,10 @@ export const validateAdminBookingCoupon = async (req: Request, res: Response): P
 
     const normalizedItems = Array.isArray(items)
       ? items.map((item: any) => ({
-          serviceId: typeof item?.serviceId === 'string' && item.serviceId.trim() ? item.serviceId.trim() : null,
-          packageId: typeof item?.packageId === 'string' && item.packageId.trim() ? item.packageId.trim() : null,
-          price: Number(item?.price) || 0,
-        }))
+        serviceId: typeof item?.serviceId === 'string' && item.serviceId.trim() ? item.serviceId.trim() : null,
+        packageId: typeof item?.packageId === 'string' && item.packageId.trim() ? item.packageId.trim() : null,
+        price: Number(item?.price) || 0,
+      }))
       : [];
 
     const result = await validateAndCalculateCouponDiscount({

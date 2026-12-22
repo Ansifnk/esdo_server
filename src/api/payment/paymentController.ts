@@ -22,6 +22,11 @@ import { RewardTxType, PaymentMode } from '../../generated/prisma/enums';
 import { sendBookingDetailsSms } from '../../utils/smsUtils';
 import { getItemOriginalPrice, getItemDiscountedPrice } from '../cart/cartController';
 import { evaluateTargetedOfferEligibility } from '../booking/bookingService';
+import {
+  autoAssignPackageServices,
+  recordInMemoryReservation,
+  Reservation,
+} from '../booking/packageAssignment';
 
 // Initialize Razorpay client instance
 const razorpay = new Razorpay({
@@ -78,7 +83,7 @@ async function getCartTotalAndDiscount(cart: any) {
 
       const now = new Date();
       const isDateValid = (!offer.startDate || new Date(offer.startDate) <= now) &&
-                          (!offer.endDate || new Date(offer.endDate) >= now);
+        (!offer.endDate || new Date(offer.endDate) >= now);
 
       let isFirstServiceEligible = true;
       if (offer.onlyForFirstService) {
@@ -276,6 +281,69 @@ export async function createBookingAndClearCart(
 
   // Use transaction to create Booking, BookingItems, deduct Membership, update Customer points, clear Cart
   const booking = await prisma.$transaction(async (tx) => {
+    // Seed in-memory reservation guard with any pre-assigned stylists in the cart
+    const inMemoryReservations: Reservation[] = [];
+    for (const item of cart.items) {
+      if (!item.packageId && item.staffId && item.date && item.timeSlot) {
+        recordInMemoryReservation(
+          inMemoryReservations,
+          item.staffId,
+          item.date,
+          item.timeSlot,
+          getItemDuration({ service: item.service })
+        );
+      }
+    }
+
+    // Build booking items and auto-assign stylists for package items
+    const bookingItemsData: any[] = [];
+    for (const item of cart.items) {
+      const itemPrice = isMembershipPayment
+        ? getItemOriginalPrice(item)
+        : getItemDiscountedPrice(item);
+
+      if (item.packageId) {
+        const assignedServices = await autoAssignPackageServices({
+          tx,
+          packageId: item.packageId,
+          saloonId: item.package?.saloonId || saloonId,
+          date: item.date || '',
+          initialTimeSlot: item.timeSlot || '',
+          inMemoryReservations,
+        });
+
+        bookingItemsData.push({
+          serviceId: item.serviceId,
+          packageId: item.packageId,
+          staffId: item.staffId,
+          date: item.date,
+          timeSlot: item.timeSlot || '',
+          price: itemPrice,
+          ...(assignedServices.length > 0
+            ? {
+              serviceAssignments: {
+                create: assignedServices.map((a) => ({
+                  serviceId: a.serviceId,
+                  staffId: a.staffId,
+                  date: a.date,
+                  timeSlot: a.timeSlot,
+                })),
+              },
+            }
+            : {}),
+        });
+      } else {
+        bookingItemsData.push({
+          serviceId: item.serviceId,
+          packageId: item.packageId,
+          staffId: item.staffId,
+          date: item.date,
+          timeSlot: item.timeSlot || '',
+          price: itemPrice,
+        });
+      }
+    }
+
     // Create Booking
     const newBooking = await tx.booking.create({
       data: {
@@ -299,19 +367,7 @@ export async function createBookingAndClearCart(
         couponCode: savedCouponCode,
         paymentId: payment ? payment.id : null,
         items: {
-          create: cart.items.map((item) => {
-            const itemPrice = isMembershipPayment
-              ? getItemOriginalPrice(item)
-              : getItemDiscountedPrice(item);
-            return {
-              serviceId: item.serviceId,
-              packageId: item.packageId,
-              staffId: item.staffId,
-              date: item.date,
-              timeSlot: item.timeSlot || '',
-              price: itemPrice,
-            };
-          }),
+          create: bookingItemsData,
         },
       },
       include: {
@@ -325,6 +381,12 @@ export async function createBookingAndClearCart(
               },
             },
             staff: true,
+            serviceAssignments: {
+              include: {
+                service: true,
+                staff: true,
+              },
+            },
           },
         },
         saloon: true,
@@ -471,7 +533,7 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
         if (!slotCheck.available) {
           throw new AppError(
             slotCheck.reason ||
-              `The slot "${itemA.timeSlot}" on "${itemA.date}" is no longer available. Please choose another slot before checking out.`,
+            `The slot "${itemA.timeSlot}" on "${itemA.date}" is no longer available. Please choose another slot before checking out.`,
             400
           );
         }
@@ -482,7 +544,7 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
         if (!serviceCheck.available) {
           throw new AppError(
             serviceCheck.reason ||
-              `The slot "${itemA.timeSlot}" on "${itemA.date}" is blocked for this service. Please choose another slot before checking out.`,
+            `The slot "${itemA.timeSlot}" on "${itemA.date}" is blocked for this service. Please choose another slot before checking out.`,
             400
           );
         }
@@ -599,6 +661,12 @@ export const verifyAndCreateBooking = async (req: Request, res: Response): Promi
                   },
                 },
                 staff: true,
+                serviceAssignments: {
+                  include: {
+                    service: true,
+                    staff: true,
+                  },
+                },
               },
             },
             customer: true,
@@ -746,7 +814,7 @@ export const payWithMembership = async (req: Request, res: Response): Promise<vo
         if (!slotCheck.available) {
           throw new AppError(
             slotCheck.reason ||
-              `The slot "${itemA.timeSlot}" on "${itemA.date}" is no longer available. Please choose another slot before checking out.`,
+            `The slot "${itemA.timeSlot}" on "${itemA.date}" is no longer available. Please choose another slot before checking out.`,
             400
           );
         }
@@ -757,7 +825,7 @@ export const payWithMembership = async (req: Request, res: Response): Promise<vo
         if (!serviceCheck.available) {
           throw new AppError(
             serviceCheck.reason ||
-              `The slot "${itemA.timeSlot}" on "${itemA.date}" is blocked for this service. Please choose another slot before checking out.`,
+            `The slot "${itemA.timeSlot}" on "${itemA.date}" is blocked for this service. Please choose another slot before checking out.`,
             400
           );
         }
