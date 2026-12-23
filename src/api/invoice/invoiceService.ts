@@ -231,6 +231,15 @@ export async function generateOrGetInvoiceForBooking(bookingId: string) {
         tx
       );
 
+      const netTaxable = Math.max(
+        0,
+        Math.round(((booking.subtotal || 0) - (booking.discount || 0)) * 100) / 100
+      );
+      const computedTaxAmount =
+        (booking.totalAmount || 0) > 0
+          ? Math.round(netTaxable * 0.05 * 100) / 100
+          : 0;
+
       return tx.invoice.create({
         data: {
           invoiceNumber: allocated.invoiceNumber,
@@ -243,6 +252,7 @@ export async function generateOrGetInvoiceForBooking(bookingId: string) {
           discount: booking.discount,
           couponDiscount: booking.couponDiscount ?? 0,
           rewardDiscount: booking.rewardDiscount ?? 0,
+          taxAmount: computedTaxAmount,
           totalAmount: booking.totalAmount,
           items: itemSnapshots,
         },
