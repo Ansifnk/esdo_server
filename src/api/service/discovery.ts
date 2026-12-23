@@ -227,7 +227,8 @@ function mapPackageToDiscoveryItem(pkg: any) {
   };
 }
 
-async function getPreWeddingPicks(
+async function getTaggedDiscoveryItems(
+  tag: string,
   gender: ServiceGender,
   saloonId: string | undefined,
   baseWhere: any,
@@ -243,7 +244,7 @@ async function getPreWeddingPicks(
     prisma.package.findMany({
       where: {
         ...basePackageWhere,
-        tags: { has: 'PRE_WEDDING' },
+        tags: { has: tag },
       },
       select: PACKAGE_DISCOVERY_SELECT,
       orderBy: [{ orderNo: 'asc' }, { createdAt: 'desc' }],
@@ -252,7 +253,7 @@ async function getPreWeddingPicks(
     prisma.service.findMany({
       where: {
         ...baseWhere,
-        tags: { has: 'PRE_WEDDING' },
+        tags: { has: tag },
       },
       select: SERVICE_DISCOVERY_SELECT,
       orderBy: [{ orderNo: 'asc' }, { avgRating: 'desc' }],
@@ -260,12 +261,35 @@ async function getPreWeddingPicks(
     }),
   ]);
 
-  if (taggedPackages.length > 0 || taggedServices.length > 0) {
-    return [
-      ...taggedPackages.map(mapPackageToDiscoveryItem),
-      ...taggedServices.map((s) => ({ ...s, isPackage: false })),
-    ].slice(0, limit);
+  return [
+    ...taggedPackages.map(mapPackageToDiscoveryItem),
+    ...taggedServices.map((s) => ({ ...s, isPackage: false })),
+  ].slice(0, limit);
+}
+
+async function getPreWeddingPicks(
+  gender: ServiceGender,
+  saloonId: string | undefined,
+  baseWhere: any,
+  limit: number
+) {
+  const taggedItems = await getTaggedDiscoveryItems(
+    'PRE_WEDDING',
+    gender,
+    saloonId,
+    baseWhere,
+    limit
+  );
+
+  if (taggedItems.length > 0) {
+    return taggedItems;
   }
+
+  const basePackageWhere: any = {
+    isCustom: false,
+    gender: { in: [gender, ServiceGender.UNI] },
+    ...(saloonId ? { saloonId } : {}),
+  };
 
   // Fallback to Bridal / Pre-wedding / Wedding / Groom keywords on packages & services
   const keywords = ['bridal', 'pre-wedding', 'pre wedding', 'wedding', 'groom'];
@@ -309,37 +333,12 @@ async function getPreWeddingPicks(
 }
 
 async function getTrendingNearYou(
-  baseWhere: any,
+  gender: ServiceGender,
   saloonId: string | undefined,
+  baseWhere: any,
   limit: number
 ) {
-  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-
-  const grouped = await prisma.bookingItem.groupBy({
-    by: ['serviceId'],
-    where: {
-      serviceId: { not: null },
-      createdAt: { gte: thirtyDaysAgo },
-      booking: {
-        status: { not: BookingStatus.CANCELLED },
-        ...(saloonId ? { saloonId } : {}),
-      },
-      service: baseWhere,
-    },
-    _count: { serviceId: true },
-    orderBy: { _count: { serviceId: 'desc' } },
-    take: limit,
-  });
-
-  const orderedIds = grouped
-    .map((g) => g.serviceId)
-    .filter((id): id is string => Boolean(id));
-  const countsMap = new Map<string, number>();
-  for (const g of grouped) {
-    if (g.serviceId) countsMap.set(g.serviceId, g._count.serviceId);
-  }
-
-  return hydrateAndBackfill(orderedIds, countsMap, baseWhere, limit, 'recentBookings');
+  return getTaggedDiscoveryItems('TRENDING', gender, saloonId, baseWhere, limit);
 }
 
 export const getDiscoveryServices = async (req: Request, res: Response): Promise<void> => {
@@ -361,7 +360,7 @@ export const getDiscoveryServices = async (req: Request, res: Response): Promise
       getPopularForYou(customerId, baseWhere, limit),
       getMostBooked(baseWhere, saloonId, limit),
       getPreWeddingPicks(gender, saloonId, baseWhere, limit),
-      getTrendingNearYou(baseWhere, saloonId, limit),
+      getTrendingNearYou(gender, saloonId, baseWhere, limit),
     ]);
 
     res.json(
