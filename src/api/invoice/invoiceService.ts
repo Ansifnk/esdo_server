@@ -374,7 +374,7 @@ export async function createMembershipInvoiceInTx(
       name: itemName,
       type: 'Membership',
       gender: null,
-      sacCode: '999729',
+      sacCode: null,
       staffName: null,
       date: issuedDate.toISOString(),
       timeSlot: '',

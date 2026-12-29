@@ -212,7 +212,7 @@ export async function sendBookingDetailsSms(
       };
     }
 
-    const message = `Your booking no ${bookingNo} is confirmed. Please login to view booking details. Team ESDO`;
+    const message = `Your booking no ${bookingNo} is confirmed. Please login to view booking details. Team Es_Do`;
     const result = await smsTemplateSend(templateId, [normalizedPhone], message);
 
     if (!result.success) {
